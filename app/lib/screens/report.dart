@@ -1,0 +1,248 @@
+import 'package:file_saver/file_saver.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../format.dart';
+import '../models.dart';
+import '../theme.dart';
+import '../widgets.dart';
+
+/// Rapport hebdomadaire KPI : Run (tâches ponctuelles et quotidiennes) / Build (tâches de projet).
+class ReportScreen extends StatefulWidget {
+  const ReportScreen({super.key});
+  @override
+  State<ReportScreen> createState() => _ReportScreenState();
+}
+
+class _ReportScreenState extends State<ReportScreen> {
+  late DateTime _monday;
+  Report? _r;
+  String? _error;
+  bool _exporting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final n = DateTime.now();
+    final d = DateTime(n.year, n.month, n.day);
+    _monday = d.subtract(Duration(days: d.weekday - 1));
+    _load();
+  }
+
+  Map<String, String> get _range => {'from': ymd(_monday), 'to': ymd(_monday.add(const Duration(days: 6)))};
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final j = await Store.read(context).api!.getQuery('/api/report', _range);
+      if (mounted) setState(() => _r = Report.fromJson(Map<String, dynamic>.from(j as Map)));
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  void _week(int delta) {
+    setState(() {
+      _monday = _monday.add(Duration(days: 7 * delta));
+      _r = null;
+    });
+    _load();
+  }
+
+  Future<void> _export() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await Store.read(context).api!.getBytes('/api/report.csv', _range);
+      final where = await FileSaver.instance.saveFile(
+        name: 'rapport-${_range['from']}-au-${_range['to']}',
+        bytes: bytes,
+        fileExtension: 'csv',
+        mimeType: MimeType.csv,
+      );
+      if (mounted) toast(context, where.isEmpty ? 'Rapport enregistré.' : 'Rapport enregistré : $where');
+    } catch (e) {
+      if (mounted) toast(context, e is ApiException ? e.message : 'Export impossible.');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final small = TextStyle(fontSize: 13, color: cs.onSurfaceVariant);
+    final r = _r;
+    final end = _monday.add(const Duration(days: 6));
+    final isCurrent = DateTime.now().isBefore(end.add(const Duration(days: 1)));
+
+    Widget metric(String label, String value, {Color? color}) => Container(
+          width: 160,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .6), borderRadius: BorderRadius.circular(10)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label, style: small),
+            const SizedBox(height: 4),
+            Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: color)),
+          ]),
+        );
+    String h(int m) => dur(m).isEmpty ? '0 h' : dur(m);
+    String pct(int a, int total) => total == 0 ? '—' : '${(a * 100 / total).round()} %';
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Rapport de la semaine'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilledButton.tonalIcon(
+              onPressed: _exporting || r == null ? null : _export,
+              icon: const Icon(Icons.table_view_outlined),
+              label: const Text('Exporter pour Excel'),
+            ),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 900),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Row(children: [
+                  IconButton(tooltip: 'Semaine précédente', onPressed: () => _week(-1), icon: const Icon(Icons.chevron_left)),
+                  Expanded(
+                    child: Text('Du ${longDate(ymd(_monday))} au ${longDate(ymd(end))}',
+                        textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  ),
+                  IconButton(tooltip: 'Semaine suivante', onPressed: isCurrent ? null : () => _week(1), icon: const Icon(Icons.chevron_right)),
+                ]),
+                const SizedBox(height: 12),
+                if (_error != null)
+                  EmptyBox(_error!, action: OutlinedButton(onPressed: _load, child: const Text('Réessayer')))
+                else if (r == null)
+                  const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
+                else ...[
+                  Wrap(spacing: 10, runSpacing: 10, children: [
+                    metric('Tâches terminées', '${r.totals.done}'),
+                    metric('Temps passé', h(r.totals.spent)),
+                    metric('Prévu (terminées)', h(r.totals.planned)),
+                    metric('Terminées en retard', '${r.totals.late}', color: r.totals.late > 0 ? cs.hot : null),
+                  ]),
+                  const SizedBox(height: 20),
+                  Section(
+                    'Run / Build',
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          _SplitBar(run: r.totals.runSpent, buildMin: r.totals.buildSpent),
+                          const SizedBox(height: 12),
+                          Wrap(spacing: 24, runSpacing: 8, children: [
+                            _Legend(color: const Color(0xFF7F77DD), label: 'Run', detail: '${h(r.totals.runSpent)} · ${pct(r.totals.runSpent, r.totals.spent)} · ${r.totals.runDone} ${plural(r.totals.runDone, 'terminée')}'),
+                            _Legend(color: const Color(0xFFD85A30), label: 'Build', detail: '${h(r.totals.buildSpent)} · ${pct(r.totals.buildSpent, r.totals.spent)} · ${r.totals.buildDone} ${plural(r.totals.buildDone, 'terminée')}'),
+                          ]),
+                          const SizedBox(height: 8),
+                          Text('Run : tâches ponctuelles et quotidiennes (exploitation). Build : tâches rattachées à un projet. Temps passé = chronomètre et saisies de la semaine.',
+                              style: small),
+                        ]),
+                      ),
+                    ),
+                  ),
+                  Section(
+                    'Par membre',
+                    child: CardList(children: [
+                      for (final m in r.members)
+                        Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Row(children: [
+                              Expanded(child: Text(m.name, style: const TextStyle(fontWeight: FontWeight.w700))),
+                              Text('${m.done} ${plural(m.done, 'terminée')} · ${h(m.spent)}'),
+                            ]),
+                            const SizedBox(height: 8),
+                            _SplitBar(run: m.runSpent, buildMin: m.buildSpent, height: 8),
+                            const SizedBox(height: 6),
+                            Text('Run ${h(m.runSpent)} · Build ${h(m.buildSpent)}${m.late > 0 ? ' · ${m.late} en retard' : ''}', style: small),
+                          ]),
+                        ),
+                    ]),
+                  ),
+                  Section(
+                    'Tâches de la semaine (${r.tasks.length})',
+                    child: r.tasks.isEmpty
+                        ? const EmptyBox('Aucune tâche terminée ni temps saisi sur cette semaine.')
+                        : CardList(children: [for (final t in r.tasks) _TaskRow(t)]),
+                  ),
+                ],
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _SplitBar extends StatelessWidget {
+  const _SplitBar({required this.run, required this.buildMin, this.height = 14});
+  final int run, buildMin;
+  final double height;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final build = buildMin;
+    final total = run + build;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(height / 2),
+      child: SizedBox(
+        height: height,
+        child: total == 0
+            ? Container(color: cs.surfaceContainerHighest)
+            : Row(children: [
+                if (run > 0) Expanded(flex: run, child: Container(color: const Color(0xFF7F77DD))),
+                if (build > 0) Expanded(flex: build, child: Container(color: const Color(0xFFD85A30))),
+              ]),
+      ),
+    );
+  }
+}
+
+class _Legend extends StatelessWidget {
+  const _Legend({required this.color, required this.label, required this.detail});
+  final Color color;
+  final String label, detail;
+  @override
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(width: 12, height: 12, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
+        const SizedBox(width: 6),
+        Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(width: 6),
+        Text(detail),
+      ]);
+}
+
+class _TaskRow extends StatelessWidget {
+  const _TaskRow(this.t);
+  final ReportTask t;
+  @override
+  Widget build(BuildContext context) {
+    final s = Store.of(context);
+    final cs = Theme.of(context).colorScheme;
+    return ListTile(
+      onTap: s.task(t.id) == null ? null : () => openTask(context, t.id),
+      leading: Tag(t.build ? 'Build' : 'Run', hot: t.build),
+      title: Text(t.title),
+      subtitle: Text([
+        s.user(t.assigneeId).first,
+        if (t.project != null) t.project!,
+        statusLabels[t.status] ?? t.status,
+        if (t.late) 'en retard',
+      ].join(' · ')),
+      trailing: Text(
+        '${dur(t.spent).isEmpty ? '0' : dur(t.spent)} / ${dur(t.planned).isEmpty ? '—' : dur(t.planned)}',
+        style: TextStyle(color: t.planned > 0 && t.spent > t.planned ? cs.hot : null, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+}

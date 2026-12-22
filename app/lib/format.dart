@@ -1,0 +1,47 @@
+import 'package:intl/intl.dart';
+
+const statusLabels = {'todo': 'À faire', 'doing': 'En cours', 'blocked': 'Bloquée', 'done': 'Terminée'};
+const prioLabels = {1: 'Basse', 2: 'Normale', 3: 'Haute', 4: 'Urgente'};
+const helpLabels = {
+  'open': 'En attente de réponse',
+  'accepted': 'Aide en cours',
+  'declined': 'Ne peut pas aider',
+  'resolved': 'Close',
+};
+const weekDays = [(1, 'Lun'), (2, 'Mar'), (3, 'Mer'), (4, 'Jeu'), (5, 'Ven'), (6, 'Sam'), (0, 'Dim')];
+
+String dur(int m) {
+  if (m <= 0) return '';
+  final h = m ~/ 60, r = m % 60;
+  if (h == 0) return '$r min';
+  return r == 0 ? '$h h' : '$h h ${r.toString().padLeft(2, '0')}';
+}
+
+DateTime localDay(String ymd) => DateTime.parse('${ymd}T00:00:00');
+
+int dayDiff(String ymd, String today) => localDay(ymd).difference(localDay(today)).inHours ~/ 24;
+
+String shortDate(String ymd) => DateFormat('d MMM', 'fr_FR').format(localDay(ymd));
+String longDate(String ymd) => DateFormat('d MMMM y', 'fr_FR').format(localDay(ymd));
+String ymd(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
+
+String when(String iso) {
+  final d = DateTime.tryParse(iso)?.toLocal();
+  return d == null ? '' : DateFormat("d MMM 'à' HH:mm", 'fr_FR').format(d);
+}
+
+String fileSize(int n) =>
+    n > 1048576 ? '${(n / 1048576).toStringAsFixed(1).replaceAll('.', ',')} Mo' : '${(n / 1024).round().clamp(1, 1024)} Ko';
+
+/// Texte d'échéance, et s'il faut l'afficher en rouge.
+(String, bool)? dueText(String? due, String today, {bool done = false}) {
+  if (due == null) return null;
+  if (done) return (shortDate(due), false);
+  final n = dayDiff(due, today);
+  if (n < 0) return ('En retard de ${-n} j', true);
+  if (n == 0) return ('Aujourd’hui', false);
+  if (n == 1) return ('Demain', false);
+  return (shortDate(due), false);
+}
+
+String plural(int n, String one, [String? many]) => n > 1 ? (many ?? '${one}s') : one;
