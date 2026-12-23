@@ -156,6 +156,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Délais : retard, risque, rappel des délais et badge sur la tâche',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState();
+    Shell.tab.value = 2;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    expect(find.text('Délai dépassé'), findsOneWidget,
+        reason: 'demande à trier non prise à temps');
+    expect(find.text('1 en retard'), findsOneWidget);
+    expect(find.text('Prévue hors délai'), findsOneWidget,
+        reason: 'l’heure prévue dépasse le délai de résolution');
+    expect(find.text('Délais de traitement'), findsOneWidget);
+    expect(find.text('prise en charge en 1 h · réglée en 4 h'), findsOneWidget);
+    Shell.tab.value = 0;
+    await tester.pump();
+    expect(find.textContaining(RegExp(r'^À régler avant \d+ h')), findsOneWidget,
+        reason: 'badge sur la tâche quand le délai presse');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Guichet sur téléphone : cinq onglets, compte dans l’avatar',
       (tester) async {
     tester.view.physicalSize = const Size(1179, 2556);
@@ -184,6 +208,7 @@ Future<AppState> _guichetState() async {
   final now = DateTime.now();
   final today = now.toIso8601String().substring(0, 10);
   String iso(Duration d) => now.subtract(d).toUtc().toIso8601String();
+  String later(Duration d) => now.add(d).toUtc().toIso8601String();
   Map<String, dynamic> req(
           int id, String name, String title, Map<String, dynamic> more) =>
       {
@@ -255,13 +280,27 @@ Future<AppState> _guichetState() async {
     'tasks': [task(5, 'Écran qui clignote', due: today)],
     'guichet': {
       'name': 'Service informatique',
-      'url': 'http://localhost/guichet'
+      'url': 'http://localhost/guichet',
+      'delais': [
+        {'priority': 4, 'take': '1 h', 'fix': '4 h'},
+        {'priority': 3, 'take': '4 h', 'fix': '1 j'},
+        {'priority': 2, 'take': '1 j', 'fix': '3 j'},
+        {'priority': 1, 'take': '2 j', 'fix': '5 j'},
+      ],
     },
     'requests': [
       req(3, 'Alice', 'L’imprimante n’imprime plus', {
         'urgency': 3,
         'waiting': 0,
         'details': 'Bourrage papier au 2e étage.',
+        'sla': {
+          'priority': 3,
+          'take_by': iso(const Duration(minutes: 5)),
+          'fix_by': later(const Duration(hours: 3)),
+          'take': 'late',
+          'fix': 'pending',
+          'late': true,
+        },
         'files': [
           {
             'id': '0b9f7d5e-0000-4000-8000-000000000001',
@@ -276,7 +315,16 @@ Future<AppState> _guichetState() async {
         'assignee_id': 2,
         'task_status': 'todo',
         'ahead': 0,
-        'eta': now.add(const Duration(minutes: 40)).toUtc().toIso8601String(),
+        'eta': later(const Duration(minutes: 40)),
+        // Délai de résolution dans 20 min, mais la file la prévoit dans 40 min.
+        'sla': {
+          'priority': 2,
+          'take_by': iso(const Duration(minutes: 10)),
+          'fix_by': later(const Duration(minutes: 20)),
+          'take': 'met',
+          'fix': 'soon',
+          'late': false,
+        },
       }),
       req(1, 'Cyn', 'Mot de passe bloqué', {
         'state': 'taken',

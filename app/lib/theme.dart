@@ -27,6 +27,8 @@ extension BrandColors on ColorScheme {
   Color get hot => _dark ? Brand.hotDark : Brand.hot;
   Color get hotBg => _dark ? const Color(0xFF4A2018) : const Color(0xFFFFE9E2);
   Color get ok => _dark ? Brand.okDark : Brand.ok;
+  Color get warn => _dark ? const Color(0xFFF2C46B) : const Color(0xFF8A5300);
+  Color get warnBg => _dark ? const Color(0xFF3D2E12) : const Color(0xFFFFF1D6);
   Color get side => _dark ? Brand.sideDark : Brand.side;
 }
 

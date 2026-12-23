@@ -250,6 +250,9 @@ class _ReportScreenState extends State<ReportScreen> {
 }
 
 /// Guichet : demandes reçues et réglées dans la semaine, satisfaction des demandeurs.
+/// « 90 % (9/10) »
+String _pct(int ok, int n) => '${(ok * 100 / n).round()} % ($ok/$n)';
+
 class _GuichetReport extends StatelessWidget {
   const _GuichetReport(this.g);
   final GuichetStats g;
@@ -278,6 +281,18 @@ class _GuichetReport extends StatelessWidget {
                   false
                 ),
                 ('Signalées non résolues', '${g.unsolved}', g.unsolved > 0),
+                if (g.taken > 0)
+                  (
+                    'Prises en charge à temps',
+                    _pct(g.takenOk, g.taken),
+                    g.takenOk < g.taken
+                  ),
+                if (g.resolvedSla > 0)
+                  (
+                    'Réglées à temps',
+                    _pct(g.resolvedOk, g.resolvedSla),
+                    g.resolvedOk < g.resolvedSla
+                  ),
               ])
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(label, style: small),
