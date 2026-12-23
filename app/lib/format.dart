@@ -1,4 +1,5 @@
 import 'package:intl/intl.dart';
+import 'models.dart';
 
 const statusLabels = {
   'todo': 'À faire',
@@ -97,6 +98,42 @@ String etaText(String iso) {
       ? '${d.hour} h'
       : '${d.hour} h ${d.minute.toString().padLeft(2, '0')}';
   return '$day vers $h';
+}
+
+/// « 14 h », « demain 9 h 30 », « lundi 10 h » : une échéance précise (sans arrondi).
+String deadline(String iso) {
+  final d = DateTime.tryParse(iso)?.toLocal();
+  if (d == null) return '';
+  final now = DateTime.now();
+  final days = DateTime(d.year, d.month, d.day)
+          .difference(DateTime(now.year, now.month, now.day))
+          .inHours ~/
+      24;
+  final h = d.minute == 0
+      ? '${d.hour} h'
+      : '${d.hour} h ${d.minute.toString().padLeft(2, '0')}';
+  return switch (days) {
+    0 => h,
+    1 => 'demain $h',
+    -1 => 'hier $h',
+    _ when days > 1 && days < 7 =>
+      '${DateFormat('EEEE', 'fr_FR').format(d)} $h',
+    _ => 'le ${DateFormat('d MMM', 'fr_FR').format(d)} $h',
+  };
+}
+
+/// Badge du délai qui compte maintenant : texte et ton (neutre, bientôt, dépassé, tenu).
+(String, String) slaBadge(Sla s) {
+  final by = deadline(s.currentBy);
+  return switch (s.current) {
+    'late' => ('Délai dépassé', 'late'),
+    'soon' || 'pending' => (
+        s.waitingTake ? 'À prendre avant $by' : 'À régler avant $by',
+        s.current
+      ),
+    'met' => ('Réglée dans les délais', 'met'),
+    _ => ('Réglée hors délai', 'missed'),
+  };
 }
 
 const faces = ['😞', '😕', '😐', '🙂', '😄'];

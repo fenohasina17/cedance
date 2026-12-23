@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
-import { parseHours, addWork } from './agenda.js';
+import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
 
 const env = process.env;
 const PORT = Number(env.PORT || 3000);
@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS requests(
   place TEXT NOT NULL DEFAULT '', category TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
   urgency INTEGER NOT NULL DEFAULT 2, state TEXT NOT NULL DEFAULT 'new',
   task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL, planned_at TEXT, note TEXT NOT NULL DEFAULT '',
-  solved INTEGER, reopened INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  solved INTEGER, reopened INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  taken_at TEXT, sla_alert INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS requests_state ON requests(state);
 CREATE INDEX IF NOT EXISTS requests_task ON requests(task_id);
 CREATE INDEX IF NOT EXISTS requests_email ON requests(email);
@@ -99,6 +100,13 @@ CREATE TABLE IF NOT EXISTS feedback(
 CREATE INDEX IF NOT EXISTS feedback_date ON feedback(created_at);
 CREATE TABLE IF NOT EXISTS guest_links(token TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
 `);
+// Colonnes ajoutées après coup : on les crée sur une base existante.
+function addColumn(table, col, def) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+addColumn('requests', 'taken_at', 'TEXT');
+addColumn('requests', 'sla_alert', 'INTEGER NOT NULL DEFAULT 0');
+db.exec('UPDATE requests SET taken_at=(SELECT created_at FROM tasks WHERE tasks.id=requests.task_id) WHERE taken_at IS NULL AND task_id IS NOT NULL');
 const cache = new Map();
 const q = (sql) => cache.get(sql) || (cache.set(sql, db.prepare(sql)), cache.get(sql));
 const get = (sql, ...p) => q(sql).get(...p);
@@ -264,6 +272,7 @@ function tick() {
     if (spawnRoutines()) broadcast();
     run('DELETE FROM sessions WHERE expires<?', Date.now());
     run('DELETE FROM guest_links WHERE expires<?', Date.now());
+    if (slaAlerts()) broadcast();
     backup();
   } catch (e) { console.error('Tâche périodique :', e); }
 }
@@ -335,7 +344,10 @@ on('GET', '/api/boot', ({ user }) => {
     help: all("SELECT h.* FROM help h WHERE h.status IN('open','accepted') ORDER BY h.id DESC"),
     notifs: all('SELECT * FROM notifs WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id),
     unread: get('SELECT COUNT(*) n FROM notifs WHERE user_id=? AND read=0', user.id).n,
-    requests: teamRequests(), guichet: { name: G.name, url: `${APP_URL}/guichet` },
+    requests: teamRequests(), guichet: {
+      name: G.name, url: `${APP_URL}/guichet`,
+      delais: [4, 3, 2, 1].map((p) => ({ priority: p, take: fmtDelay(G.delays[p].take, G.hours), fix: fmtDelay(G.delays[p].fix, G.hours) })),
+    },
   };
 }, { early: true });
 
@@ -496,6 +508,15 @@ function report(url) {
       rating: x.rating, solved: !!x.solved, comment: x.comment, assignee_id: x.assignee_id, created_at: x.created_at,
       name: get('SELECT name FROM requests WHERE id=?', x.request_id)?.name || '',
     })),
+    // Délais : demandes prises en charge, et réglées, pendant la période ; combien l'ont été à temps.
+    sla: (() => {
+      const l = all(`SELECT r.*, t.priority, t.status, t.done_at FROM requests r LEFT JOIN tasks t ON t.id=r.task_id
+        WHERE r.state='taken' AND ((r.taken_at>=? AND r.taken_at<?) OR (t.status='done' AND t.done_at>=? AND t.done_at<?))`, a, b, a, b)
+        .map((r) => ({ r, s: sla(r, r) }));
+      const taken = l.filter(({ r }) => r.taken_at >= a && r.taken_at < b), fixed = l.filter(({ r }) => r.status === 'done' && r.done_at >= a && r.done_at < b);
+      return { taken: taken.length, taken_ok: taken.filter((x) => x.s.take === 'met').length,
+        resolved: fixed.length, resolved_ok: fixed.filter((x) => x.s.fix === 'met').length };
+    })(),
   };
   return { from, to, totals: sum(tasks), members, tasks, guichet };
 }
@@ -515,8 +536,9 @@ on('GET', '/api/report\\.csv', ({ url, res }) => {
     lines.push([m.name, m.done, m.run_done, m.build_done, h(m.planned), h(m.spent), h(m.run_spent), h(m.build_spent), m.late]);
   }
   const g = r.guichet, sat = (v) => (v === null || v === undefined ? '' : String(v).replace('.', ','));
-  lines.push([], ['Guichet', 'Demandes reçues', 'Demandes réglées', 'Avis', 'Satisfaction moyenne (/5)', 'Signalées non résolues'],
-    ['', g.received, g.resolved, g.rated, sat(g.satisfaction), g.unsolved]);
+  lines.push([], ['Guichet', 'Demandes reçues', 'Demandes réglées', 'Avis', 'Satisfaction moyenne (/5)', 'Signalées non résolues',
+    'Prises en charge', 'dont dans les délais', 'Réglées (délais suivis)', 'dont dans les délais'],
+  ['', g.received, g.resolved, g.rated, sat(g.satisfaction), g.unsolved, g.sla.taken, g.sla.taken_ok, g.sla.resolved, g.sla.resolved_ok]);
   lines.push([], ['Membre', 'Avis reçus', 'Satisfaction moyenne (/5)']);
   for (const m of r.members.filter((x) => x.rated)) lines.push([m.name, m.rated, sat(m.satisfaction)]);
   const csv = `\ufeff${lines.map((l) => l.map(cell).join(';')).join('\r\n')}\r\n`;
@@ -549,6 +571,8 @@ const G = {
   domains: (env.GUICHET_DOMAINES || '').split(',').map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
   maxFile: Math.min(MAX_FILE, 10 * 1024 * 1024),
 };
+// Délais de prise en charge et de résolution par priorité, de l'urgente à la basse (heures ouvrées).
+G.delays = parseDelays(env.GUICHET_DELAIS || '1h/4h,4h/1j,1j/3j,2j/5j', G.hours);
 const CATS = {
   ordinateur: { label: 'Ordinateur', minutes: 45 },
   imprimante: { label: 'Imprimante', minutes: 30 },
@@ -606,6 +630,41 @@ function queues() {
   return out;
 }
 
+// Délais (SLA) d'une demande ouverte, comptés depuis son arrivée selon la priorité de sa tâche
+// (ou l'urgence choisie par le demandeur tant qu'elle n'est pas prise en charge).
+function sla(r, t, at = new Date()) {
+  if (!['new', 'taken'].includes(r.state)) return null;
+  const priority = t?.priority ?? r.urgency, d = G.delays[priority] || G.delays[2], from = new Date(r.created_at);
+  const takeBy = addWork(from, d.take, G.hours, G.days), fixBy = addWork(from, d.fix, G.hours, G.days);
+  const takenAt = r.state === 'taken' && r.taken_at ? new Date(r.taken_at) : null;
+  const doneAt = r.state === 'taken' && t?.status === 'done' && t.done_at ? new Date(t.done_at) : null;
+  const take = delayState(takeBy, takenAt, at, d.take, G.hours, G.days), fix = delayState(fixBy, doneAt, at, d.fix, G.hours, G.days);
+  return { priority, take_by: takeBy.toISOString(), fix_by: fixBy.toISOString(), take, fix, late: take === 'late' || fix === 'late' };
+}
+// Délai dépassé : le responsable est prévenu une fois par délai (et le technicien pour la résolution).
+function slaAlerts() {
+  const admins = all("SELECT id FROM users WHERE role='admin' AND active=1").map((u) => u.id);
+  let changed = false;
+  for (const r of all("SELECT * FROM requests WHERE state IN ('new','taken') AND sla_alert<3")) {
+    const t = r.task_id ? get('SELECT * FROM tasks WHERE id=?', r.task_id) : null;
+    const s = sla(r, t);
+    let bits = r.sla_alert;
+    if (s?.take === 'late' && !(bits & 1)) {
+      bits |= 1;
+      notify(admins, null, null, `Délai dépassé : la demande n° ${r.id} « ${r.title} » devait être prise en charge avant ${fmtWhen(s.take_by)}`,
+        `${r.name}${r.place ? ` (${r.place})` : ''}`);
+    }
+    if (s?.fix === 'late' && !(bits & 2)) {
+      bits |= 2;
+      notify([...admins, t?.assignee_id], null, t?.id ?? null, `Délai dépassé : « ${r.title} » devait être réglée avant ${fmtWhen(s.fix_by)}`,
+        `Demande n° ${r.id} de ${r.name}`);
+      if (t) log(t.id, null, `Délai de résolution dépassé (${fmtWhen(s.fix_by)})`);
+    }
+    if (bits !== r.sla_alert) { run('UPDATE requests SET sla_alert=? WHERE id=?', bits, r.id); changed = true; }
+  }
+  return changed;
+}
+
 // Ce que voit le demandeur : pas les autres demandes, seulement leur nombre.
 function guestView(r, q, tri) {
   const t = r.task_id ? get('SELECT * FROM tasks WHERE id=?', r.task_id) : null;
@@ -628,9 +687,9 @@ function guestView(r, q, tri) {
 function teamView(r, q, tri) {
   const { token: _, ...x } = r;
   const s = q.get(r.id) || {};
-  const t = r.task_id ? get('SELECT assignee_id, status FROM tasks WHERE id=?', r.task_id) : null;
+  const t = r.task_id ? get('SELECT assignee_id, status, priority, done_at FROM tasks WHERE id=?', r.task_id) : null;
   return {
-    ...x, category_label: CATS[r.category]?.label || r.category, default_minutes: CATS[r.category]?.minutes || 30,
+    ...x, sla: sla(r, t), category_label: CATS[r.category]?.label || r.category, default_minutes: CATS[r.category]?.minutes || 30,
     assignee_id: t?.assignee_id ?? null, task_status: t?.status ?? null, ahead: s.ahead ?? null, eta: s.eta || null, manual: !!s.manual,
     waiting: r.state === 'new' ? tri.indexOf(r.id) : null,
     files: all('SELECT id, name, size FROM request_files WHERE request_id=? ORDER BY created_at', r.id),
@@ -794,7 +853,7 @@ on('POST', '/api/requests/(\\d+)/assign', ({ user, p, body }) => tx(() => {
   const desc = `${r.details ? `${r.details}\n\n` : ''}Demande n° ${r.id} de ${r.name}${r.place ? ` (${r.place})` : ''} — ${r.email}`;
   const id = Number(run(`INSERT INTO tasks(title,description,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?)`, r.title, desc, a.id, user.id, prio, min, today(), now(), now()).lastInsertRowid);
-  run("UPDATE requests SET state='taken', task_id=?, updated_at=? WHERE id=?", id, now(), r.id);
+  run("UPDATE requests SET state='taken', task_id=?, taken_at=?, updated_at=? WHERE id=?", id, now(), now(), r.id);
   log(id, user, a.id === user.id ? `a pris en charge la demande n° ${r.id} de ${r.name}` : `a confié la demande n° ${r.id} de ${r.name} à ${a.name}`);
   const s = queues().get(r.id);
   if (s?.eta) run('UPDATE tasks SET due=? WHERE id=?', today(new Date(s.eta)), id);
@@ -910,7 +969,7 @@ on('DELETE', '/api/tasks/(\\d+)', ({ user, p }) => {
   const files = all('SELECT id FROM files WHERE task_id=?', t.id);
   // Demande du guichet liée : elle revient « à trier », sauf si elle était déjà réglée.
   run(`UPDATE requests SET state=CASE WHEN state='taken' AND ?<>'done' THEN 'new' WHEN state='taken' THEN 'closed' ELSE state END,
-    task_id=NULL, planned_at=NULL, updated_at=? WHERE task_id=?`, t.status, now(), t.id);
+    task_id=NULL, planned_at=NULL, taken_at=NULL, updated_at=? WHERE task_id=?`, t.status, now(), t.id);
   run('DELETE FROM tasks WHERE id=?', t.id);
   for (const f of files) fs.rmSync(path.join(UPLOADS, f.id), { force: true });
   return { ok: true };
@@ -1233,6 +1292,8 @@ if (!get('SELECT 1 FROM users')) {
 }
 tick();
 setInterval(tick, 5 * 60e3);
+// kill -USR2 <pid> lance les tâches périodiques tout de suite (exploitation et tests).
+if (process.platform !== 'win32') process.on('SIGUSR2', tick);
 setInterval(() => { for (const r of streams.keys()) r.write(': ok\n\n'); }, 25e3);
 server.requestTimeout = 15 * 60e3; // connexions lentes : laisser le temps d'envoyer un fichier
 server.listen(PORT, () => console.log(`Tâches d’équipe : ${APP_URL} (port ${PORT}), e-mail ${mailer ? 'activé' : 'non configuré'}`));

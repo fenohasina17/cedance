@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import net from 'node:net';
 import http from 'node:http'; import crypto from 'node:crypto';
-import { parseHours, addWork } from './agenda.js';
+import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taches-')), PORT = 3917, base = `http://127.0.0.1:${PORT}`;
 const mails = [];
@@ -229,6 +229,27 @@ test('calendrier du guichet : heures et jours ouvrés', () => {
   assert.equal(at(addWork(new Date(2026, 11, 25, 16, 30), 60, h, '12345')), '1 08:30', 'vendredi soir → lundi');
   assert.equal(at(addWork(new Date(2026, 11, 26, 10, 0), 0, h, '12345')), '1 08:00', 'samedi → lundi');
   assert.equal(at(addWork(lun(9, 0), 8 * 60, h, '12345')), '2 09:00', 'une journée de travail');
+  assert.equal(workBetween(lun(7, 0), new Date(2026, 11, 22, 10, 30), h, '12345'), 8 * 60 + 150, 'heures ouvrées entre deux dates');
+  assert.equal(workBetween(new Date(2026, 11, 25, 16, 0), new Date(2026, 11, 28, 9, 0), h, '12345'), 120, 'le week-end ne compte pas');
+  assert.equal(workBetween(lun(10, 0), lun(9, 0), h), 0);
+});
+
+test('délais de traitement : lecture, affichage et état', () => {
+  const h = parseHours('08:00-12:00,13:00-17:00');
+  assert.equal(parseDelay('1j', h), 480); assert.equal(parseDelay('1h30', h), 90); assert.equal(parseDelay('45 min', h), 45);
+  assert.equal(parseDelay('2,5j', h), 1200); assert.equal(parseDelay('bof', h), null); assert.equal(parseDelay('', h), null);
+  assert.deepEqual(parseDelays('', h), { 4: { take: 60, fix: 240 }, 3: { take: 240, fix: 480 }, 2: { take: 480, fix: 1440 }, 1: { take: 960, fix: 2400 } });
+  assert.deepEqual(parseDelays('30min/2h,,bof/1h', h)[4], { take: 30, fix: 120 });
+  assert.deepEqual(parseDelays('30min/2h,,bof/1h', h)[3], { take: 240, fix: 480 }, 'vide → valeurs par défaut');
+  assert.deepEqual(parseDelays('30min/2h,,bof/1h', h)[2], { take: 480, fix: 480 }, 'illisible → défaut, et la résolution ne précède jamais la prise en charge');
+  assert.deepEqual([45, 60, 90, 480, 1440].map((m) => fmtDelay(m, h)), ['45 min', '1 h', '1 h 30', '1 j', '3 j']);
+  assert.equal(fmtDelay(1440, parseHours('00:00-24:00')), '24 h');
+  const by = new Date(2026, 11, 23, 9, 0), at = (hh, mm) => new Date(2026, 11, 23, hh, mm);
+  assert.equal(delayState(by, null, at(1, 0), 60, h, '12345'), 'pending', 'la nuit ne compte pas');
+  assert.equal(delayState(by, null, at(8, 50), 60, h, '12345'), 'soon');
+  assert.equal(delayState(by, null, at(9, 1), 60, h, '12345'), 'late');
+  assert.equal(delayState(by, at(8, 59), at(12, 0), 60, h, '12345'), 'met');
+  assert.equal(delayState(by, at(9, 5), at(12, 0), 60, h, '12345'), 'missed');
 });
 
 test('guichet : demande, file d’attente, heure prévue, accusé et avis', async () => {
@@ -236,7 +257,15 @@ test('guichet : demande, file d’attente, heure prévue, accusé et avis', asyn
   assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
   const eve = await member(chef, 'Eve', 'eve@t.mg'), fred = await member(chef, 'Fred', 'fred@t.mg');
   const id = Object.fromEntries((await chef('GET', '/api/boot')).j.users.map((u) => [u.name, u.id]));
-  const qp = (m) => Buffer.from(m.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))), 'latin1').toString('utf8');
+  // Corps décodé selon son en-tête : nodemailer envoie un texte sans accent tel quel (7bit),
+  // et le décoder quand même en quoted-printable abîmerait un lien « #lien=A1… ».
+  const qp = (m) => {
+    const i = m.indexOf('\n\n'), enc = /^Content-Transfer-Encoding:\s*([\w-]+)/im.exec(m.slice(0, i))?.[1]?.toLowerCase();
+    if (i < 0 || !['quoted-printable', 'base64'].includes(enc)) return m;
+    const body = m.slice(i + 2), raw = enc === 'base64' ? Buffer.from(body.replace(/\s+/g, ''), 'base64')
+      : Buffer.from(body.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))), 'latin1');
+    return `${m.slice(0, i)}\n\n${raw.toString('utf8')}`;
+  };
   const mailTo = (who) => mails.map(qp).filter((m) => m.includes(`To: ${who}`));
 
   const cfg = (await guest('GET', '/api/guichet/config')).j;
@@ -358,6 +387,61 @@ test('guichet : demande, file d’attente, heure prévue, accusé et avis', asyn
   assert.ok(g.guichet.received >= 4); assert.equal(g.guichet.rated, 2); assert.equal(g.guichet.satisfaction, 3.5); assert.equal(g.guichet.unsolved, 1);
   assert.equal(g.members.find((m) => m.name === 'Eve').satisfaction, 3.5);
   assert.match((await chef('GET', '/api/report.csv')).j, /Satisfaction moyenne/);
+});
+
+test('guichet : délais de traitement, alerte et rapport', async () => {
+  const chef = client(), guest = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const gaby = await member(chef, 'Gaby', 'gaby@t.mg');
+  const { DatabaseSync } = await import('node:sqlite');
+  // Fait comme si la demande était arrivée il y a `min` minutes.
+  const age = (id, min) => { const x = new DatabaseSync(path.join(dir, 'taches.db')); x.prepare('UPDATE requests SET created_at=? WHERE id=?').run(new Date(Date.now() - min * 6e4).toISOString(), id); x.close(); };
+  const boot = async () => (await chef('GET', '/api/boot')).j;
+  const req = async (id) => (await boot()).requests.find((r) => r.id === id);
+  const ask = async (title, urgency) => (await guest('POST', '/api/guichet/demandes', { name: 'Hugo', email: 'hugo@t.mg', category: 'reseau', title, urgency })).j;
+  const minutes = (a, b) => Math.round((new Date(b) - new Date(a)) / 6e4);
+
+  const b0 = await boot();
+  assert.deepEqual(b0.guichet.delais[0], { priority: 4, take: '1 h', fix: '4 h' });
+  assert.deepEqual(b0.guichet.delais[2], { priority: 2, take: '24 h', fix: '72 h' }, 'ouvert 24 h sur 24 : une journée vaut 24 h');
+
+  const A = await ask('Plus de réseau au 2e étage', 4);
+  let a = await req(A.id);
+  assert.equal(a.sla.priority, 4); assert.equal(minutes(a.created_at, a.sla.take_by), 60); assert.equal(minutes(a.created_at, a.sla.fix_by), 240);
+  assert.equal(a.sla.take, 'pending'); assert.equal(a.sla.late, false);
+
+  // Personne ne l'a prise depuis 2 h : le responsable est prévenu, une seule fois.
+  age(A.id, 120); srv.kill('SIGUSR2');
+  const alerts = async (re) => (await boot()).notifs.filter((n) => re.test(n.text)).length;
+  await wait(async () => (await alerts(new RegExp(`demande n° ${A.id} .*devait être prise en charge`))) === 1);
+  a = await req(A.id);
+  assert.equal(a.sla.take, 'late'); assert.equal(a.sla.late, true);
+  srv.kill('SIGUSR2'); await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await alerts(new RegExp(`demande n° ${A.id} .*devait être prise en charge`)), 1, 'pas de deuxième alerte');
+
+  // Prise en charge en retard ; la résolution dépasse ensuite ses 4 h : le technicien est prévenu aussi.
+  const t = (await chef('POST', `/api/requests/${A.id}/assign`, { assignee_id: (await gaby('GET', '/api/boot')).j.me.id })).j.task;
+  a = await req(A.id);
+  assert.equal(a.sla.take, 'missed'); assert.equal(a.sla.fix, 'pending');
+  age(A.id, 300); srv.kill('SIGUSR2');
+  await wait(async () => (await gaby('GET', '/api/boot')).j.notifs.some((n) => n.task_id === t && /devait être réglée/.test(n.text)));
+  assert.ok((await chef('GET', `/api/tasks/${t}`)).j.history.some((x) => /Délai de résolution dépassé/.test(x.text)));
+  assert.equal((await req(A.id)).sla.fix, 'late');
+  assert.equal((await gaby('PATCH', `/api/tasks/${t}`, { status: 'done' })).s, 200);
+  assert.equal((await req(A.id)).sla.fix, 'missed');
+
+  // Une demande prise et réglée à temps.
+  const B = await ask('Souris qui ne marche plus', 2);
+  const tb = (await gaby('POST', `/api/requests/${B.id}/assign`, {})).j.task;
+  assert.equal((await gaby('PATCH', `/api/tasks/${tb}`, { status: 'done' })).s, 200);
+  const bb = await req(B.id);
+  assert.equal(bb.sla.take, 'met'); assert.equal(bb.sla.fix, 'met'); assert.equal(bb.sla.priority, 2);
+
+  const r = (await chef('GET', '/api/report')).j.guichet.sla;
+  assert.ok(r.taken >= 2 && r.resolved >= 2);
+  assert.equal(r.taken - r.taken_ok >= 1, true, 'la prise en charge en retard compte');
+  const csv = (await chef('GET', '/api/report.csv')).j;
+  assert.match(csv, /Prises en charge;dont dans les délais/);
 });
 
 test('modèles de procédures : exemples, création, utilisation et droits', async () => {

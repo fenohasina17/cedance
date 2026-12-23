@@ -51,6 +51,7 @@ class GuichetView extends StatelessWidget {
                   ],
                   Section(
                     triage.isEmpty ? 'À trier' : 'À trier · ${triage.length}',
+                    trailing: _LateCount(triage),
                     child: triage.isEmpty
                         ? const EmptyBox(
                             'Aucune demande en attente de prise en charge.')
@@ -63,6 +64,7 @@ class GuichetView extends StatelessWidget {
                   ),
                   Section(
                     'Files d’attente',
+                    trailing: _LateCount([for (final l in byTech.values) ...l]),
                     child: byTech.isEmpty
                         ? const EmptyBox(
                             'Aucune demande en cours de traitement.')
@@ -111,10 +113,65 @@ class GuichetView extends StatelessWidget {
                                 ]),
                               ]),
                   ),
+                  if (b.delais.isNotEmpty) _Delais(b.delais),
                 ]),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// « 2 en retard » à côté du titre d'une section.
+class _LateCount extends StatelessWidget {
+  const _LateCount(this.list);
+  final List<Demande> list;
+  @override
+  Widget build(BuildContext context) {
+    final n = list.where((d) => d.sla?.late ?? false).length;
+    if (n == 0) return const SizedBox.shrink();
+    return Text('$n en retard',
+        style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: Theme.of(context).colorScheme.hot));
+  }
+}
+
+/// Rappel des délais promis aux demandeurs, en heures ouvrées.
+class _Delais extends StatelessWidget {
+  const _Delais(this.list);
+  final List<Delai> list;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final small = TextStyle(fontSize: 13, color: cs.onSurfaceVariant);
+    return Section(
+      'Délais de traitement',
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final d in list)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(children: [
+                  PrioritySignal(d.priority),
+                  const SizedBox(width: 8),
+                  SizedBox(width: 80, child: Text(prioLabels[d.priority]!)),
+                  Expanded(
+                      child: Text(
+                          'prise en charge en ${d.take} · réglée en ${d.fix}',
+                          style: small)),
+                ]),
+              ),
+            Text(
+                'Comptés en heures ouvrées depuis l’arrivée de la demande. Le responsable est alerté quand un délai est dépassé.',
+                style: small),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -195,6 +252,10 @@ class _TriageCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text('${d.name}${d.place.isEmpty ? '' : ' · ${d.place}'}',
                         style: small),
+                    if (d.sla != null) ...[
+                      const SizedBox(height: 8),
+                      SlaTag(d.sla!),
+                    ],
                     if (d.details.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       Text(d.details,
@@ -237,9 +298,21 @@ class _QueueCard extends StatelessWidget {
   const _QueueCard({required this.user, required this.list});
   final User user;
   final List<Demande> list;
+
+  /// Le signal le plus important d'une ligne : retard, risque, en cours, bientôt, urgence.
+  static Widget? badge(Demande d) => switch (d.sla) {
+        final sla? when sla.late => SlaTag(sla),
+        _ when d.atRisk => const _Risk(),
+        _ when d.taskStatus == 'doing' => const Tag('En cours'),
+        final sla? when sla.current == 'soon' => SlaTag(sla),
+        _ when d.urgency >= 3 => Tag(urgencyLabels[d.urgency]!, hot: true),
+        _ => null,
+      };
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final narrow = MediaQuery.sizeOf(context).width < 600;
     final last =
         list.lastWhere((d) => d.eta != null, orElse: () => list.first).eta;
     return Card(
@@ -279,21 +352,49 @@ class _QueueCard extends StatelessWidget {
               ),
             ),
             title: Text(d.title),
-            subtitle: Text([
-              '${d.name}${d.place.isEmpty ? '' : ' (${d.place})'}',
-              if (d.taskStatus == 'blocked')
-                'en pause'
-              else if (d.eta != null)
-                'prévue ${etaText(d.eta!)}${d.manual ? ' (heure fixée)' : ''}',
-              if (d.reopened > 0) 'rouverte',
-            ].join(' · ')),
-            trailing: d.taskStatus == 'doing'
-                ? const Tag('En cours')
-                : (d.urgency >= 3
-                    ? Tag(urgencyLabels[d.urgency]!, hot: true)
-                    : null),
+            subtitle:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text([
+                '${d.name}${d.place.isEmpty ? '' : ' (${d.place})'}',
+                if (d.taskStatus == 'blocked')
+                  'en pause'
+                else if (d.eta != null)
+                  'prévue ${etaText(d.eta!)}${d.manual ? ' (heure fixée)' : ''}',
+                if (d.reopened > 0) 'rouverte',
+              ].join(' · ')),
+              // Sur téléphone, le badge passe sous le texte pour laisser la place au titre.
+              if (narrow && badge(d) != null)
+                Padding(
+                    padding: const EdgeInsets.only(top: 4), child: badge(d)),
+            ]),
+            trailing: narrow ? null : badge(d),
           ),
       ]),
+    );
+  }
+}
+
+/// L'heure prévue dépasse le délai de résolution : à redistribuer ou à avancer.
+class _Risk extends StatelessWidget {
+  const _Risk();
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Tooltip(
+      message:
+          'À ce rythme, cette demande sera réglée après son délai. Confiez-la à quelqu’un d’autre ou avancez-la dans la file.',
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(6, 2, 8, 2),
+        decoration: BoxDecoration(
+            color: cs.warnBg, borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.warning_amber_rounded, size: 14, color: cs.warn),
+          const SizedBox(width: 4),
+          Text('Prévue hors délai',
+              style: TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.w600, color: cs.warn)),
+        ]),
+      ),
     );
   }
 }
@@ -398,6 +499,51 @@ class DemandeFiles extends StatelessWidget {
 }
 
 /// Encadré « Demande du guichet » dans la fiche d'une tâche.
+/// Les deux délais d'une demande, dans la fiche de la tâche.
+class _SlaLines extends StatelessWidget {
+  const _SlaLines(this.sla, {required this.atRisk});
+  final Sla sla;
+  final bool atRisk;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    Widget line(String what, String by, String state) {
+      final (word, color) = switch (state) {
+        'met' => ('tenu', cs.ok),
+        'missed' => ('dépassé', cs.hot),
+        'late' => ('dépassé', cs.hot),
+        'soon' => ('bientôt dépassé', cs.warn),
+        _ => ('en cours', cs.onSurfaceVariant),
+      };
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: Text.rich(TextSpan(children: [
+          TextSpan(text: '$what avant ${deadline(by)} · '),
+          TextSpan(
+              text: word,
+              style: TextStyle(color: color, fontWeight: FontWeight.w700)),
+        ])),
+      );
+    }
+
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Icon(sla.late ? Icons.timer_off_outlined : Icons.timer_outlined,
+          size: 18, color: sla.late ? cs.hot : cs.onSurfaceVariant),
+      const SizedBox(width: 6),
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          line('Prise en charge', sla.takeBy, sla.take),
+          line('Résolution', sla.fixBy, sla.fix),
+          if (atRisk)
+            Text(
+                'L’heure prévue dans la file dépasse le délai : confiez-la à quelqu’un d’autre ou avancez-la.',
+                style: TextStyle(color: cs.warn, fontSize: 13)),
+        ]),
+      ),
+    ]);
+  }
+}
+
 class DemandeInfo extends StatelessWidget {
   const DemandeInfo(this.d,
       {super.key, required this.canWork, required this.onChanged});
@@ -430,6 +576,10 @@ class DemandeInfo extends StatelessWidget {
         SelectableText(
             '${d.name}${d.place.isEmpty ? '' : ' · ${d.place}'} · ${d.email}',
             style: small),
+        if (d.sla case final sla?) ...[
+          const SizedBox(height: 10),
+          _SlaLines(sla, atRisk: d.atRisk),
+        ],
         if (d.state == 'cancelled') ...[
           const SizedBox(height: 8),
           Text(
