@@ -50,6 +50,10 @@ Créez un service Compose, collez le contenu de `.env` dans l'onglet Environment
 | Changer priorité, durée, échéance, supprimer | Les tâches qu'il a créées | Oui |
 | Demander de l'aide | Sur ses tâches | Oui |
 | Gérer les membres | Non | Oui |
+| Guichet : prendre une demande (« Je m'en occupe »), fixer l'heure | Oui | Oui |
+| Guichet : attribuer une demande à quelqu'un, la clore sans suite | Non | Oui |
+
+La page publique `/guichet` permet aux collègues sans compte d'envoyer une demande et de la suivre. Les réglages `GUICHET_*` sont dans `.env.example`, et le fonctionnement est expliqué dans le README principal.
 
 ## Sauvegarde
 

@@ -4,15 +4,17 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import net from 'node:net';
 import http from 'node:http'; import crypto from 'node:crypto';
+import { parseHours, addWork } from './agenda.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taches-')), PORT = 3917, base = `http://127.0.0.1:${PORT}`;
 const mails = [];
 const smtp = net.createServer((s) => {
-  let data = false, buf = ''; s.write('220 t\r\n');
+  // Un tampon par connexion : deux e-mails envoyés en même temps ne se mélangent pas.
+  let data = null, buf = ''; s.write('220 t\r\n');
   s.on('data', (d) => { buf += d; let i;
     while ((i = buf.indexOf('\r\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 2);
-      if (data) { if (l === '.') { data = false; s.write('250 ok\r\n'); } else mails[mails.length - 1] += `${l}\n`; }
-      else if (/^DATA/i.test(l)) { data = true; mails.push(''); s.write('354 go\r\n'); }
+      if (data !== null) { if (l === '.') { mails.push(data); data = null; s.write('250 ok\r\n'); } else data += `${l}\n`; }
+      else if (/^DATA/i.test(l)) { data = ''; s.write('354 go\r\n'); }
       else if (/^QUIT/i.test(l)) s.end('221 bye\r\n'); else s.write('250 ok\r\n'); } });
   s.on('error', () => {});
 }).listen(3918);
@@ -35,7 +37,7 @@ const fcm = http.createServer((req, res) => {
 }).listen(3919);
 fs.writeFileSync(path.join(dir, 'fcm.json'), JSON.stringify({ project_id: 'demo', client_email: 'svc@demo.iam', token_uri: 'http://127.0.0.1:3919/token',
   private_key: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }) }));
-const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919' }, stdio: ['ignore', 'inherit', 'inherit'] });
+const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919', GUICHET_HEURES: '00:00-24:00', GUICHET_JOURS: '0123456', GUICHET_DOMAINES: 't.mg' }, stdio: ['ignore', 'inherit', 'inherit'] });
 after(() => { srv.kill(); smtp.close(); fcm.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const client = () => { let cookie = ''; return async (m, u, b, raw, h = { 'X-App': '1' }) => {
@@ -213,4 +215,147 @@ test('étapes, chronomètre, rapport KPI et push', async () => {
   await chef('POST', '/api/tasks', { title: 'Après départ', assignee_id: id.Dan });
   await chef('PATCH', `/api/users/${id.Cora}`, { active: true });
   assert.equal(pushes.filter((m) => m.token === 'tel-cora').length, pushes.slice(0, n).filter((m) => m.token === 'tel-cora').length);
+});
+
+test('calendrier du guichet : heures et jours ouvrés', () => {
+  const h = parseHours('08:00-12:00,13:00-17:00');
+  assert.deepEqual(h, [[480, 720], [780, 1020]]);
+  assert.deepEqual(parseHours('n’importe quoi'), [[0, 1440]]);
+  const at = (d) => `${d.getDay()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const lun = (hh, mm) => new Date(2026, 11, 21, hh, mm); // lundi 21 décembre 2026
+  assert.equal(at(addWork(lun(11, 30), 60, h, '12345')), '1 13:30', 'la pause de midi est sautée');
+  assert.equal(at(addWork(lun(7, 0), 30, h, '12345')), '1 08:30', 'avant l’ouverture');
+  assert.equal(at(addWork(lun(12, 30), 0, h, '12345')), '1 13:00', 'prochain moment ouvré');
+  assert.equal(at(addWork(new Date(2026, 11, 25, 16, 30), 60, h, '12345')), '1 08:30', 'vendredi soir → lundi');
+  assert.equal(at(addWork(new Date(2026, 11, 26, 10, 0), 0, h, '12345')), '1 08:00', 'samedi → lundi');
+  assert.equal(at(addWork(lun(9, 0), 8 * 60, h, '12345')), '2 09:00', 'une journée de travail');
+});
+
+test('guichet : demande, file d’attente, heure prévue, accusé et avis', async () => {
+  const chef = client(), guest = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const eve = await member(chef, 'Eve', 'eve@t.mg'), fred = await member(chef, 'Fred', 'fred@t.mg');
+  const id = Object.fromEntries((await chef('GET', '/api/boot')).j.users.map((u) => [u.name, u.id]));
+  const qp = (m) => Buffer.from(m.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))), 'latin1').toString('utf8');
+  const mailTo = (who) => mails.map(qp).filter((m) => m.includes(`To: ${who}`));
+
+  const cfg = (await guest('GET', '/api/guichet/config')).j;
+  assert.equal(cfg.categories.length, 8); assert.equal(cfg.mail, true);
+  assert.equal((await guest('GET', '/guichet')).s, 200);
+  const base = { name: 'Alice Rabe', email: 'alice@t.mg', place: 'Comptabilité', category: 'imprimante', title: 'L’imprimante n’imprime plus', urgency: 2 };
+  // garde-fous
+  assert.equal((await guest('POST', '/api/guichet/demandes', base, false, {})).s, 403, 'en-tête X-App exigé');
+  assert.equal((await guest('POST', '/api/guichet/demandes', { ...base, email: 'alice@ailleurs.mg' })).s, 400, 'domaine non autorisé');
+  assert.equal((await guest('POST', '/api/guichet/demandes', { ...base, category: 'x' })).s, 400);
+  assert.equal((await guest('POST', '/api/guichet/demandes', { ...base, title: '' })).s, 400);
+  const bot = (await guest('POST', '/api/guichet/demandes', { ...base, site_web: 'http://spam' })).j;
+  assert.equal((await guest('POST', '/api/guichet/suivi', { tokens: [bot.token] })).j.demandes.length, 0, 'robot ignoré');
+
+  // trois demandes
+  const A = (await guest('POST', '/api/guichet/demandes', base)).j;
+  const B = (await guest('POST', '/api/guichet/demandes', { ...base, name: 'Bao', email: 'bao@t.mg', category: 'compte', title: 'Mot de passe bloqué', urgency: 3 })).j;
+  const C = (await guest('POST', '/api/guichet/demandes', { ...base, name: 'Cyn', email: 'cyn@t.mg', category: 'ordinateur', title: 'PC lent' })).j;
+  assert.ok(A.id && A.token);
+  await wait(() => mailTo('alice@t.mg').some((m) => /bien reçu votre demande/.test(m) && m.includes('/guichet#lien=')));
+  assert.ok((await chef('GET', '/api/boot')).j.notifs.some((n) => /Nouvelle demande au guichet/.test(n.text)));
+  const track = async (tok) => (await guest('POST', '/api/guichet/suivi', { tokens: [tok] })).j.demandes[0];
+  let a = await track(A.token);
+  assert.equal(a.state, 'new'); assert.equal(a.step, 0); assert.equal(a.assignee, null);
+  assert.equal(a.waiting, 1, 'la demande bloquante de Bao passe avant au tri');
+  assert.equal((await guest('POST', '/api/guichet/suivi', { tokens: ['faux'] })).j.demandes.length, 0);
+
+  // pièce jointe : image acceptée, exécutable refusé, jeton exigé
+  const up = (tok, name) => guest('POST', `/api/guichet/fichiers?name=${encodeURIComponent(name)}`, Buffer.from('png'), true, { 'X-App': '1', 'X-Suivi': tok });
+  assert.equal((await up(A.token, 'capture.png')).s, 200);
+  assert.equal((await up(A.token, 'virus.exe')).s, 400);
+  assert.equal((await up('faux', 'capture.png')).s, 404);
+
+  // tri : le responsable confie, un membre prend pour lui seulement
+  const boot = (await chef('GET', '/api/boot')).j;
+  const reqA = boot.requests.find((r) => r.id === A.id);
+  assert.equal(reqA.state, 'new'); assert.equal(reqA.files.length, 1); assert.equal(reqA.token, undefined, 'jeton jamais renvoyé');
+  assert.equal((await fred('POST', `/api/requests/${A.id}/assign`, { assignee_id: id.Eve })).s, 403);
+  assert.equal((await chef('POST', `/api/requests/${A.id}/assign`, { assignee_id: id.Eve, minutes: 30 })).s, 200);
+  assert.equal((await chef('POST', `/api/requests/${A.id}/assign`, { assignee_id: id.Eve })).s, 400, 'déjà prise en charge');
+  assert.equal((await chef('POST', `/api/requests/${C.id}/assign`, { assignee_id: id.Eve, minutes: 60 })).s, 200);
+  assert.equal((await eve('POST', `/api/requests/${B.id}/assign`, {})).s, 200, 'Eve prend la demande de Bao pour elle');
+  await wait(() => mailTo('alice@t.mg').some((m) => /Eve s’occupe de votre demande/.test(m) && /Heure prévue/.test(m)));
+
+  // file d'Eve : Bao (haute) puis Alice puis Cyn ; heure prévue = cumul des durées
+  const close = (iso, min) => Math.abs(Date.parse(iso) - (Date.now() + min * 6e4)) < 3 * 6e4;
+  a = await track(A.token);
+  const b = await track(B.token), c = await track(C.token);
+  assert.equal(a.assignee, 'Eve'); assert.equal(a.step, 1);
+  assert.equal(b.ahead, 0); assert.equal(a.ahead, 1); assert.equal(c.ahead, 2);
+  assert.ok(close(b.eta, 15), 'compte : 15 min par défaut'); assert.ok(close(a.eta, 45)); assert.ok(close(c.eta, 105));
+  // Eve commence Alice : elle passe en tête
+  const taskA = (await chef('GET', '/api/boot')).j.requests.find((r) => r.id === A.id).task_id;
+  await eve('POST', `/api/tasks/${taskA}/timer`, { action: 'start' });
+  a = await track(A.token);
+  assert.equal(a.step, 2); assert.equal(a.ahead, 0); assert.equal((await track(B.token)).ahead, 1);
+  // heure fixée à la main par le technicien
+  const taskC = (await chef('GET', '/api/boot')).j.requests.find((r) => r.id === C.id).task_id;
+  const at = new Date(Date.now() + 5 * 3600e3).toISOString();
+  assert.equal((await fred('PATCH', `/api/requests/${C.id}`, { planned_at: at })).s, 403);
+  assert.equal((await eve('PATCH', `/api/requests/${C.id}`, { planned_at: 'demain' })).s, 400);
+  assert.equal((await eve('PATCH', `/api/requests/${C.id}`, { planned_at: at })).s, 200);
+  const c2 = await track(C.token);
+  assert.equal(c2.manual, true); assert.equal(Date.parse(c2.eta), Date.parse(at) + 60 * 6e4);
+  assert.equal((await chef('GET', `/api/tasks/${taskC}`)).j.request.id, C.id);
+
+  // réglée : accusé au demandeur, qui dit que ça continue → rouverte
+  assert.equal((await guest('POST', '/api/guichet/avis', { token: A.token, solved: true, rating: 5 })).s, 400, 'pas encore réglée');
+  await eve('PATCH', `/api/tasks/${taskA}`, { status: 'done' });
+  await wait(() => mailTo('alice@t.mg').some((m) => /Eve a réglé votre demande/.test(m)));
+  a = await track(A.token);
+  assert.equal(a.step, 3); assert.equal(a.can_review, true); assert.equal(a.can_cancel, false);
+  assert.equal((await guest('POST', '/api/guichet/avis', { token: A.token, solved: false, rating: 2 })).s, 400, 'dire ce qui ne va pas');
+  assert.equal((await guest('POST', '/api/guichet/avis', { token: A.token, solved: false, rating: 2, comment: 'Toujours du papier coincé' })).s, 200);
+  a = await track(A.token);
+  assert.equal(a.step, 1); assert.equal(a.reopened, 1); assert.equal(a.can_review, false); assert.equal(a.ahead, 1);
+  assert.ok((await eve('GET', '/api/boot')).j.notifs.some((n) => /Demande rouverte/.test(n.text)));
+  // réglée à nouveau, cette fois résolue
+  await eve('PATCH', `/api/tasks/${taskA}`, { status: 'done' });
+  assert.equal((await guest('POST', '/api/guichet/avis', { token: A.token, solved: true, rating: 9 })).s, 400);
+  assert.equal((await guest('POST', '/api/guichet/avis', { token: A.token, solved: true, rating: 5, comment: 'Merci !' })).s, 200);
+  assert.equal((await guest('POST', '/api/guichet/avis', { token: A.token, solved: true, rating: 4 })).s, 400, 'un seul avis par résolution');
+  a = await track(A.token);
+  assert.equal(a.solved, 1); assert.equal(a.review.rating, 5);
+
+  // lien reçu par e-mail : toutes les demandes de la personne
+  assert.equal((await guest('POST', '/api/guichet/rappel', { email: 'alice@t.mg' })).s, 200);
+  assert.equal((await guest('POST', '/api/guichet/rappel', { email: 'inconnu@t.mg' })).s, 200, 'même réponse');
+  let lien;
+  await wait(() => { const m = mailTo('alice@t.mg').filter((x) => /Voici le lien/.test(x)).pop(); lien = m && /#lien=([\w-]+)/.exec(m)?.[1]; return !!lien; });
+  const viaLien = (await guest('POST', '/api/guichet/suivi', { lien })).j;
+  assert.equal(viaLien.lien.email, 'alice@t.mg'); assert.deepEqual(viaLien.demandes.map((d) => d.id), [A.id]);
+  assert.equal((await guest('POST', '/api/guichet/suivi', { lien: 'faux' })).j.lien, null);
+  assert.equal((await guest('POST', '/api/guichet/annuler', { lien, id: C.id })).s, 404, 'pas la demande d’un autre');
+
+  // annulation par le demandeur : sort de la file
+  assert.equal((await guest('POST', '/api/guichet/annuler', { token: C.token })).s, 200);
+  assert.equal((await track(C.token)).state, 'cancelled');
+  assert.ok((await chef('GET', `/api/tasks/${taskC}`)).j.history.some((h) => /a annulé sa demande/.test(h.text)));
+
+  // clore sans suite : responsable seulement, avec un message
+  const D = (await guest('POST', '/api/guichet/demandes', { ...base, title: 'Doublon' })).j;
+  assert.equal((await eve('POST', `/api/requests/${D.id}/close`, { note: 'x' })).s, 403);
+  assert.equal((await chef('POST', `/api/requests/${D.id}/close`, {})).s, 400);
+  assert.equal((await chef('POST', `/api/requests/${D.id}/close`, { note: 'Déjà signalé, voir demande précédente.' })).s, 200);
+  assert.equal((await track(D.token)).note, 'Déjà signalé, voir demande précédente.');
+  // tâche supprimée : la demande revient à trier
+  const taskB = (await chef('GET', '/api/boot')).j.requests.find((r) => r.id === B.id).task_id;
+  assert.equal((await chef('DELETE', `/api/tasks/${taskB}`)).s, 200);
+  assert.equal((await track(B.token)).state, 'new');
+
+  // fichier joint : réservé à l'équipe
+  const fileId = (await chef('GET', '/api/boot')).j.requests.find((r) => r.id === A.id).files[0].id;
+  assert.equal((await eve('GET', `/api/request-files/${fileId}`)).j, 'png');
+  assert.equal((await guest('GET', `/api/request-files/${fileId}`)).s, 401);
+
+  // rapport : demandes et satisfaction
+  const g = (await chef('GET', '/api/report')).j;
+  assert.ok(g.guichet.received >= 4); assert.equal(g.guichet.rated, 2); assert.equal(g.guichet.satisfaction, 3.5); assert.equal(g.guichet.unsolved, 1);
+  assert.equal(g.members.find((m) => m.name === 'Eve').satisfaction, 3.5);
+  assert.match((await chef('GET', '/api/report.csv')).j, /Satisfaction moyenne/);
 });

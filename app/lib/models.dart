@@ -1,10 +1,12 @@
 // Données renvoyées par l'API. SQLite renvoie les booléens sous forme d'entiers.
 
 bool _b(dynamic v) => v == true || v == 1;
-int _i(dynamic v) => v is int ? v : (v is num ? v.round() : int.tryParse('$v') ?? 0);
+int _i(dynamic v) =>
+    v is int ? v : (v is num ? v.round() : int.tryParse('$v') ?? 0);
 int? _in(dynamic v) => v == null ? null : _i(v);
 String _s(dynamic v) => v == null ? '' : '$v';
 String? _sn(dynamic v) => v == null || v == '' ? null : '$v';
+double? _dn(dynamic v) => v is num ? v.toDouble() : null;
 
 class User {
   User.fromJson(Map<String, dynamic> j)
@@ -15,9 +17,13 @@ class User {
         active = _b(j['active']),
         mailOn = _b(j['mail_on']),
         mustChange = _b(j['must_change']),
-        timerTaskId = j['timer'] is Map ? _in((j['timer'] as Map)['task_id']) : null,
-        timerStart = j['timer'] is Map ? DateTime.tryParse(_s((j['timer'] as Map)['started_at'])) : null;
+        timerTaskId =
+            j['timer'] is Map ? _in((j['timer'] as Map)['task_id']) : null,
+        timerStart = j['timer'] is Map
+            ? DateTime.tryParse(_s((j['timer'] as Map)['started_at']))
+            : null;
   final int id;
+
   /// Chronomètre en cours (seulement pour soi).
   final int? timerTaskId;
   final DateTime? timerStart;
@@ -25,8 +31,13 @@ class User {
   final bool active, mailOn, mustChange;
   bool get isAdmin => role == 'admin';
   String get first => name.split(' ').first;
-  String get initials =>
-      name.trim().split(RegExp(r'\s+')).take(2).map((x) => x.isEmpty ? '' : x[0]).join().toUpperCase();
+  String get initials => name
+      .trim()
+      .split(RegExp(r'\s+'))
+      .take(2)
+      .map((x) => x.isEmpty ? '' : x[0])
+      .join()
+      .toUpperCase();
 }
 
 class Project {
@@ -82,7 +93,18 @@ class Task {
         steps = _i(j['steps']),
         stepsDone = _i(j['steps_done']),
         spentSeconds = _i(j['spent']);
-  final int id, assigneeId, creatorId, priority, progress, minutes, comments, files, help, steps, stepsDone, spentSeconds;
+  final int id,
+      assigneeId,
+      creatorId,
+      priority,
+      progress,
+      minutes,
+      comments,
+      files,
+      help,
+      steps,
+      stepsDone,
+      spentSeconds;
   final int? projectId, routineId;
   final String title, description, status, createdAt;
   final String? due, doneAt;
@@ -138,7 +160,8 @@ class Attachment {
         createdAt = _s(j['created_at']);
   final String id, name, createdAt;
   final int userId, size;
-  bool get isImage => RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false).hasMatch(name);
+  bool get isImage =>
+      RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false).hasMatch(name);
 }
 
 class HistoryEntry {
@@ -150,8 +173,9 @@ class HistoryEntry {
   final String text, createdAt;
 }
 
-List<T> _list<T>(dynamic v, T Function(Map<String, dynamic>) f) =>
-    v is List ? v.map((e) => f(Map<String, dynamic>.from(e as Map))).toList() : <T>[];
+List<T> _list<T>(dynamic v, T Function(Map<String, dynamic>) f) => v is List
+    ? v.map((e) => f(Map<String, dynamic>.from(e as Map))).toList()
+    : <T>[];
 
 class Boot {
   Boot.fromJson(Map<String, dynamic> j)
@@ -166,6 +190,8 @@ class Boot {
         tasks = _list(j['tasks'], Task.fromJson),
         help = _list(j['help'], HelpRequest.fromJson),
         notifs = _list(j['notifs'], Notif.fromJson),
+        requests = _list(j['requests'], Demande.fromJson),
+        guichetUrl = _s((j['guichet'] as Map?)?['url']),
         unread = _i(j['unread']);
   final User me;
   final bool mail, push;
@@ -177,6 +203,16 @@ class Boot {
   final List<Task> tasks;
   final List<HelpRequest> help;
   final List<Notif> notifs;
+
+  /// Demandes du guichet : à trier, en cours, et celles du dernier mois.
+  final List<Demande> requests;
+  final String guichetUrl;
+
+  /// Tâches nées d'une demande du guichet.
+  late final Set<int> requestTasks = {
+    for (final d in requests)
+      if (d.taskId != null && d.state == 'taken') d.taskId!
+  };
 }
 
 class TaskDetail {
@@ -191,8 +227,12 @@ class TaskDetail {
         history = _list(j['history'], HistoryEntry.fromJson),
         steps = _list(j['steps'], TaskStep.fromJson),
         times = _list(j['times'], TimeEntry.fromJson),
+        request = j['request'] is Map
+            ? Demande.fromJson(Map<String, dynamic>.from(j['request'] as Map))
+            : null,
         spentSeconds = _i(j['spent']);
   final Task task;
+  final Demande? request;
   final List<TaskStep> steps;
   final List<TimeEntry> times;
   final int spentSeconds;
@@ -237,10 +277,21 @@ class ReportLine {
         spent = _i(j['spent']),
         runSpent = _i(j['run_spent']),
         buildSpent = _i(j['build_spent']),
-        late = _i(j['late']);
+        late = _i(j['late']),
+        rated = _i(j['rated']),
+        satisfaction = _dn(j['satisfaction']);
   final int? id;
   final String name;
-  final int done, runDone, buildDone, planned, spent, runSpent, buildSpent, late;
+  final int done,
+      runDone,
+      buildDone,
+      planned,
+      spent,
+      runSpent,
+      buildSpent,
+      late,
+      rated;
+  final double? satisfaction;
 }
 
 class ReportTask {
@@ -265,11 +316,133 @@ class Report {
   Report.fromJson(Map<String, dynamic> j)
       : from = _s(j['from']),
         to = _s(j['to']),
-        totals = ReportLine.fromJson({'name': 'Total', ...Map<String, dynamic>.from(j['totals'] as Map)}),
+        totals = ReportLine.fromJson({
+          'name': 'Total',
+          ...Map<String, dynamic>.from(j['totals'] as Map)
+        }),
         members = _list(j['members'], ReportLine.fromJson),
-        tasks = _list(j['tasks'], ReportTask.fromJson);
+        tasks = _list(j['tasks'], ReportTask.fromJson),
+        guichet = j['guichet'] is Map
+            ? GuichetStats.fromJson(
+                Map<String, dynamic>.from(j['guichet'] as Map))
+            : null;
   final String from, to;
   final ReportLine totals;
+  final GuichetStats? guichet;
   final List<ReportLine> members;
   final List<ReportTask> tasks;
+}
+
+// ---------- Guichet ----------
+
+class DemandeFile {
+  DemandeFile.fromJson(Map<String, dynamic> j)
+      : id = _s(j['id']),
+        name = _s(j['name']),
+        size = _i(j['size']);
+  final String id, name;
+  final int size;
+  bool get isImage =>
+      RegExp(r'\.(png|jpe?g|gif|webp)$', caseSensitive: false).hasMatch(name);
+}
+
+/// Avis du demandeur une fois sa demande réglée.
+class Avis {
+  Avis.fromJson(Map<String, dynamic> j)
+      : solved = _b(j['solved']),
+        rating = _i(j['rating']).clamp(1, 5),
+        comment = _s(j['comment']),
+        assigneeId = _in(j['assignee_id']),
+        createdAt = _s(j['created_at']);
+  final bool solved;
+  final int rating;
+  final String comment, createdAt;
+  final int? assigneeId;
+}
+
+/// Demande d'un collègue, arrivée par le guichet.
+class Demande {
+  Demande.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        name = _s(j['name']),
+        email = _s(j['email']),
+        place = _s(j['place']),
+        category = _s(j['category']),
+        categoryLabel = _s(j['category_label']),
+        title = _s(j['title']),
+        details = _s(j['details']),
+        urgency = _i(j['urgency']).clamp(1, 4),
+        state = _s(j['state']),
+        taskId = _in(j['task_id']),
+        assigneeId = _in(j['assignee_id']),
+        taskStatus = _sn(j['task_status']),
+        plannedAt = _sn(j['planned_at']),
+        note = _s(j['note']),
+        solved = j['solved'] == null ? null : _b(j['solved']),
+        reopened = _i(j['reopened']),
+        createdAt = _s(j['created_at']),
+        updatedAt = _s(j['updated_at']),
+        defaultMinutes = _i(j['default_minutes']),
+        ahead = _in(j['ahead']),
+        eta = _sn(j['eta']),
+        manual = _b(j['manual']),
+        waiting = _in(j['waiting']),
+        files = _list(j['files'], DemandeFile.fromJson),
+        feedback = _list(j['feedback'], Avis.fromJson);
+  final int id, urgency, reopened, defaultMinutes;
+  final int? taskId, assigneeId, ahead, waiting;
+  final String name,
+      email,
+      place,
+      category,
+      categoryLabel,
+      title,
+      details,
+      state,
+      note,
+      createdAt,
+      updatedAt;
+  final String? taskStatus, plannedAt, eta;
+  final bool? solved;
+  final bool manual;
+  final List<DemandeFile> files;
+  final List<Avis> feedback;
+
+  bool get toTriage => state == 'new';
+
+  /// Prise en charge et pas encore réglée.
+  bool get inQueue =>
+      state == 'taken' && taskStatus != null && taskStatus != 'done';
+
+  /// Réglée, en attente de la confirmation du demandeur.
+  bool get awaitingReview =>
+      state == 'taken' && taskStatus == 'done' && solved == null;
+  Avis? get lastAvis => feedback.isEmpty ? null : feedback.last;
+}
+
+class AvisComment {
+  AvisComment.fromJson(Map<String, dynamic> j)
+      : rating = _i(j['rating']).clamp(1, 5),
+        solved = _b(j['solved']),
+        comment = _s(j['comment']),
+        assigneeId = _in(j['assignee_id']),
+        createdAt = _s(j['created_at']),
+        name = _s(j['name']);
+  final int rating;
+  final bool solved;
+  final String comment, createdAt, name;
+  final int? assigneeId;
+}
+
+class GuichetStats {
+  GuichetStats.fromJson(Map<String, dynamic> j)
+      : received = _i(j['received']),
+        resolved = _i(j['resolved']),
+        rated = _i(j['rated']),
+        unsolved = _i(j['unsolved']),
+        satisfaction = _dn(j['satisfaction']),
+        comments = _list(j['comments'], AvisComment.fromJson);
+  final int received, resolved, rated, unsolved;
+  final double? satisfaction;
+  final List<AvisComment> comments;
 }

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Guichet informatique</title>
+<meta name="description" content="Signalez un problème informatique et suivez sa résolution.">
+<meta name="theme-color" content="#4a1d3f">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/guichet.css">
+<script src="/guichet.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-ordinateur" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19.5h20"/></symbol>
+  <symbol id="i-imprimante" viewBox="0 0 24 24"><path d="M7 9V3.5h10V9"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v6.5H7z"/></symbol>
+  <symbol id="i-reseau" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0"/><path d="M5.8 12.6a9 9 0 0 1 12.4 0"/><path d="M9.2 16a4 4 0 0 1 5.6 0"/><circle cx="12" cy="19.4" r=".9"/></symbol>
+  <symbol id="i-logiciel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8.5h18"/><path d="m10 12.2-2.2 2.3 2.2 2.3M14 12.2l2.2 2.3-2.2 2.3"/></symbol>
+  <symbol id="i-compte" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/><path d="M12 14.5v2"/></symbol>
+  <symbol id="i-telephone" viewBox="0 0 24 24"><path d="M5.5 3.5h3.2l1.8 4.6-2.3 1.4a11 11 0 0 0 6.3 6.3l1.4-2.3 4.6 1.8v3.2a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2z"/></symbol>
+  <symbol id="i-materiel" viewBox="0 0 24 24"><path d="m3 7.5 9-4 9 4v9l-9 4-9-4z"/><path d="m3 7.5 9 4 9-4M12 11.5v9"/></symbol>
+  <symbol id="i-autre" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.5a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.6v.4"/><circle cx="12" cy="17" r=".5"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m20 11.5-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-10z"/><path d="M14 3.5v5h5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5"/><path d="M4 4v4.5h4.5"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#suivi"><img src="/icon.svg" alt="" width="34" height="34"><span id="g-name">Service informatique</span></a>
+    <p class="lead">Un souci informatique&nbsp;? Dites-le-nous, on s’en occupe.</p>
+    <nav class="tabs" aria-label="Guichet">
+      <a href="#nouvelle" id="tab-new"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Nouvelle demande</a>
+      <a href="#suivi" id="tab-track">Mes demandes<span class="count" id="count" hidden></span></a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <noscript><p class="banner">Activez JavaScript pour utiliser le guichet, ou appelez directement le service informatique.</p></noscript>
+
+  <section id="view-new" aria-labelledby="t-new" hidden>
+    <h1 id="t-new" class="vh">Nouvelle demande</h1>
+    <form id="f-new" method="post" action="/api/guichet/demandes">
+      <p class="banner err-banner" id="form-error" role="alert" hidden></p>
+
+      <fieldset class="block" id="cats-box">
+        <legend><span class="num" aria-hidden="true">1</span>Quel est le problème&nbsp;? <span class="req" aria-hidden="true">*</span></legend>
+        <div class="tiles" id="cats"></div>
+        <p class="err" id="e-cat">Choisissez le type de problème.</p>
+      </fieldset>
+
+      <div class="block">
+        <h2 class="step"><span class="num" aria-hidden="true">2</span>Décrivez-le</h2>
+        <div class="field">
+          <label for="title">En une phrase <span class="req" aria-hidden="true">*</span></label>
+          <input id="title" name="title" required maxlength="160" autocomplete="off" enterkeyhint="next" data-error="e-title" placeholder="Ex. : l’imprimante du 2e étage n’imprime plus">
+          <p class="err" id="e-title">Résumez votre problème en une phrase.</p>
+        </div>
+        <div class="field">
+          <label for="details">Détails <span class="opt">(facultatif)</span></label>
+          <textarea id="details" name="details" maxlength="5000" rows="3" aria-describedby="h-details"></textarea>
+          <p class="hint" id="h-details">Message d’erreur, depuis quand, ce que vous avez déjà essayé…</p>
+        </div>
+        <div class="field">
+          <span class="label" id="l-files">Capture d’écran ou photo <span class="opt">(facultatif)</span></span>
+          <label class="drop" id="drop" for="files">
+            <svg class="ic lg" aria-hidden="true"><use href="#i-clip"/></svg>
+            <span><strong>Ajouter un fichier</strong><span class="mute" id="drop-hint"> — ou glissez-le ici, ou collez une capture (Ctrl+V)</span></span>
+          </label>
+          <input class="vh" type="file" id="files" multiple accept="image/*,.heic,.heif,.pdf,.txt,.log" aria-describedby="h-files">
+          <p class="hint" id="h-files">Images, PDF ou texte, 5 fichiers au plus.</p>
+          <ul class="thumbs" id="thumbs" aria-labelledby="l-files"></ul>
+        </div>
+      </div>
+
+      <fieldset class="block">
+        <legend><span class="num" aria-hidden="true">3</span>Est-ce urgent&nbsp;?</legend>
+        <div class="urg">
+          <div><input class="vh" type="radio" name="urgency" id="u1" value="1"><label for="u1" class="opt-card"><span class="lvl l1" aria-hidden="true"></span><strong>Je peux attendre</strong><span class="mute">Gênant, mais je peux travailler.</span></label></div>
+          <div><input class="vh" type="radio" name="urgency" id="u2" value="2" checked><label for="u2" class="opt-card"><span class="lvl l2" aria-hidden="true"></span><strong>Ça me gêne</strong><span class="mute">Je travaille moins bien.</span></label></div>
+          <div><input class="vh" type="radio" name="urgency" id="u3" value="3"><label for="u3" class="opt-card"><span class="lvl l3" aria-hidden="true"></span><strong>Je suis bloqué(e)</strong><span class="mute">Je ne peux plus travailler.</span></label></div>
+          <div><input class="vh" type="radio" name="urgency" id="u4" value="4"><label for="u4" class="opt-card"><span class="lvl l4" aria-hidden="true"></span><strong>Plusieurs personnes bloquées</strong><span class="mute">Tout un service est arrêté.</span></label></div>
+        </div>
+      </fieldset>
+
+      <fieldset class="block">
+        <legend><span class="num" aria-hidden="true">4</span>Vos coordonnées</legend>
+        <p class="hint" id="h-me">Pour vous prévenir de l’avancement. Nous les retiendrons sur cet appareil.</p>
+        <div class="grid2">
+          <div class="field">
+            <label for="name">Nom et prénom <span class="req" aria-hidden="true">*</span></label>
+            <input id="name" name="name" required maxlength="80" autocomplete="name" enterkeyhint="next" data-error="e-name">
+            <p class="err" id="e-name">Indiquez votre nom.</p>
+          </div>
+          <div class="field">
+            <label for="place">Bureau ou service <span class="opt">(facultatif)</span></label>
+            <input id="place" name="place" maxlength="120" autocomplete="off" enterkeyhint="next" placeholder="Ex. : Comptabilité, bureau 204">
+          </div>
+        </div>
+        <div class="field">
+          <label for="email">Adresse e-mail <span class="req" aria-hidden="true">*</span></label>
+          <input id="email" name="email" type="email" required maxlength="160" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="send" data-error="e-email" aria-describedby="h-email">
+          <p class="hint" id="h-email"></p>
+          <p class="err" id="e-email">Indiquez une adresse e-mail valide, par exemple prenom.nom@exemple.mg.</p>
+        </div>
+      </fieldset>
+
+      <div class="hp" aria-hidden="true">
+        <label for="site_web">Ne pas remplir</label>
+        <input id="site_web" name="site_web" tabindex="-1" autocomplete="off">
+      </div>
+
+      <div class="send">
+        <button type="submit" class="pri big" id="send">Envoyer ma demande</button>
+        <p class="hint">Vous verrez tout de suite qui s’en occupe et l’heure prévue.</p>
+      </div>
+    </form>
+  </section>
+
+  <section id="view-track" aria-labelledby="t-track" hidden>
+    <div class="head-row">
+      <h1 id="t-track">Mes demandes</h1>
+      <a class="btn pri" href="#nouvelle"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Nouvelle demande</a>
+    </div>
+    <p class="banner" id="track-notice" role="status" hidden></p>
+    <div id="list" aria-live="off"></div>
+    <details class="recover" id="recover">
+      <summary>Vous ne retrouvez pas une demande&nbsp;?</summary>
+      <div class="recover-body">
+        <p id="recover-text">Vos demandes sont retenues sur cet appareil.</p>
+        <form id="f-recover" method="post" action="/api/guichet/rappel" hidden>
+          <div class="field">
+            <label for="r-email">Votre adresse e-mail</label>
+            <div class="row">
+              <input id="r-email" name="email" type="email" required autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" data-error="e-r-email">
+              <button type="submit">Recevoir le lien</button>
+            </div>
+            <p class="err" id="e-r-email">Indiquez une adresse e-mail valide.</p>
+          </div>
+          <p class="hint" role="status" id="recover-done"></p>
+        </form>
+      </div>
+    </details>
+  </section>
+</main>
+
+<dialog id="dlg-cancel" aria-labelledby="dlg-t" aria-describedby="dlg-p">
+  <h1 id="dlg-t">Annuler cette demande&nbsp;?</h1>
+  <p id="dlg-p"></p>
+  <form method="dialog" class="dlg-actions">
+    <button value="cancel" class="danger-btn">Oui, annuler</button>
+    <button value="keep" class="pri" autofocus>Non, la garder</button>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="vh" id="announcer" aria-live="polite"></div>
+</body>
+</html>
