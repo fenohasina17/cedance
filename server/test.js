@@ -210,11 +210,22 @@ test('étapes, chronomètre, rapport KPI et push', async () => {
   assert.equal(c.done, 1); assert.equal(c.run_done, 1);
   assert.equal(c.build_spent, 90); assert.equal(c.run_spent, 45);
   assert.equal(r.tasks.find((x) => x.id === t).kind, 'build');
+  // Objectif Build : au moins 30 % du temps sur les projets ; la part de chacun et de l'équipe.
+  assert.equal(r.build_target, 30);
+  assert.equal(c.build_share, 67, '90 min de Build sur 135');
+  assert.equal(r.members.find((m) => m.name === 'Dan').build_share, null, 'pas de temps saisi');
+  assert.equal(r.totals.build_share, Math.round((r.totals.build_spent * 100) / r.totals.spent));
+  const old = await chef('GET', '/api/report.csv?from=2020-01-06');
+  assert.match(old.j, /Objectif Build \(% du temps\);Part Build \(%\);Résultat\r\n30;;Aucun temps saisi/);
+  assert.equal((await chef('GET', '/api/report?from=2020-01-06')).j.totals.build_share, null);
   assert.equal((await chef('GET', '/api/report?from=2026-13-01')).s, 400);
   const csv = await chef('GET', '/api/report.csv');
   assert.match(csv.h.get('content-type'), /text\/csv/);
   assert.match(csv.j, /Câblage;Build;Alasora;Cora;En cours;;3,00;1,50/);
   assert.match(csv.j, /Support caisse;Run;;Cora;Terminée;/);
+  assert.match(csv.j, /Passé Build \(h\);Part Build \(%\);En retard/);
+  assert.match(csv.j, /\r\nCora;1;1;0;[\d,]+;2,25;0,75;1,50;67;0\r\n/);
+  assert.match(csv.j, new RegExp(`\\r\\n30;${r.totals.build_share};${r.totals.build_share >= 30 ? 'Atteint' : 'Non atteint'}\\r\\n`));
 
   // compte désactivé : plus de push
   await chef('PATCH', `/api/users/${id.Cora}`, { active: false });

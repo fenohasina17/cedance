@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
 import 'package:cadence/models.dart';
+import 'package:cadence/screens/report.dart';
 import 'package:cadence/screens/shell.dart';
 import 'package:cadence/screens/solutions.dart' show solutionHint;
 import 'package:cadence/store.dart';
@@ -876,6 +877,53 @@ void main() {
     await tester.pump();
     expect(find.text('Tâche 1'), findsOneWidget);
     expect(find.text('Trop de tâches en cours'), findsNothing);
+  });
+
+  testWidgets('Rapport : objectif Build, atteint ou non, et il manque combien', (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final semantics = tester.ensureSemantics();
+    final s = await _guichetState();
+    Map<String, dynamic> line(String name, int run, int build, {int? id}) => {
+          'id': id, 'name': name, 'done': 2, 'run_done': 1, 'build_done': 1, 'planned': 120, 'spent': run + build,
+          'run_spent': run, 'build_spent': build, 'late': 0, 'rated': 0, 'satisfaction': null,
+          'build_share': run + build == 0 ? null : (build * 100 / (run + build)).round(),
+        };
+    var totals = line('Total', 1200, 300);
+    s.api = _fakeApi((r) => switch (r.url.path) {
+          '/api/report' => {
+              'from': r.url.queryParameters['from'], 'to': r.url.queryParameters['to'], 'build_target': 30,
+              'totals': totals, 'members': [line('Rado Be', 600, 0, id: 2), line('Hery Ra', 600, 300, id: 1)], 'tasks': [],
+            },
+          _ => null,
+        });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    Navigator.of(tester.element(find.byType(Shell))).push(MaterialPageRoute(builder: (_) => const ReportScreen()));
+    await tester.pumpAndSettle();
+
+    // 20 % de Build pour un objectif de 30 % : non atteint, et ce qu'il aurait fallu de plus sur les projets.
+    expect(find.text('Objectif non atteint : 20 % du temps sur les projets, pour au moins 30 %. '
+        'Le Run déborde : il aurait fallu 2 h 30 de plus sur les projets.'), findsOneWidget);
+    expect(find.bySemanticsLabel('Objectif : au moins 30 % de Build'), findsOneWidget);
+    expect(find.text('Run 10 h · Build 5 h (33 %)'), findsOneWidget);
+    expect(find.text('Run 10 h · Build 0 h (0 %)'), findsOneWidget);
+
+    // Semaine précédente : 35 %, atteint.
+    totals = line('Total', 650, 350);
+    await tester.tap(find.byTooltip('Semaine précédente'));
+    await tester.pumpAndSettle();
+    expect(find.text('Objectif atteint : 35 % du temps sur les projets, pour au moins 30 %.'), findsOneWidget);
+
+    // Sans temps saisi : l'objectif est rappelé, sans verdict.
+    totals = line('Total', 0, 0);
+    await tester.tap(find.byTooltip('Semaine précédente'));
+    await tester.pumpAndSettle();
+    expect(find.text('Objectif : au moins 30 % du temps sur les projets. Aucun temps saisi cette semaine.'), findsOneWidget);
+    expect(find.textContaining('Objectif atteint'), findsNothing);
+    expect(tester.takeException(), isNull);
+    semantics.dispose();
   });
 
   testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {

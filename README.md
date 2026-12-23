@@ -18,6 +18,11 @@ Elle ajoute :
 - **Chronomètre du temps passé** : un seul à la fois par personne, avec un bandeau visible partout. On peut aussi ajouter du temps à la main. Le temps passé est comparé au temps prévu.
 - **Photo** prise directement avec l'appareil (Android et iOS) et jointe à la tâche.
 - **Rapport de la semaine** (Équipe > Rapport) : tâches terminées, temps passé, répartition **Run** (tâches ponctuelles et quotidiennes) et **Build** (tâches de projet), détail par membre et export CSV pour Excel.
+- **Objectif Build** : garder au moins 30 % du temps pour les projets, pour que le Run ne prenne pas toute la semaine.
+  - Le rapport marque l'objectif sur la barre Run / Build et dit s'il est atteint.
+  - Sinon, il dit combien de temps il aurait fallu de plus sur les projets.
+  - La part Build de chaque membre est indiquée, et l'export Excel reprend l'objectif.
+  - Réglage : `OBJECTIF_BUILD` dans `server/.env` (30 par défaut, `0` pour ne pas avoir d'objectif).
 - **Notifications push** sur Android et iOS (Firebase Cloud Messaging), en plus des alertes dans l'application et par e-mail.
 - Sur grand écran, la fiche d'une tâche s'ouvre en **panneau latéral**, avec des onglets Étapes, Discussion, Fichiers, Temps et Historique.
 - **Guichet des demandes** : une page publique où les collègues signalent un problème sans compte, et suivent qui s'en occupe et quand (voir plus bas).

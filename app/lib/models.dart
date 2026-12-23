@@ -597,8 +597,12 @@ class ReportLine {
         buildSpent = _i(j['build_spent']),
         late = _i(j['late']),
         rated = _i(j['rated']),
+        buildShare = _in(j['build_share']),
         satisfaction = _dn(j['satisfaction']);
   final int? id;
+
+  /// Part du temps passé sur les projets, en % (null sans temps saisi).
+  final int? buildShare;
   final String name;
   final int done,
       runDone,
@@ -640,12 +644,16 @@ class Report {
         }),
         members = _list(j['members'], ReportLine.fromJson),
         tasks = _list(j['tasks'], ReportTask.fromJson),
+        buildTarget = _i(j['build_target']),
         guichet = j['guichet'] is Map
             ? GuichetStats.fromJson(
                 Map<String, dynamic>.from(j['guichet'] as Map))
             : null;
   final String from, to;
   final ReportLine totals;
+
+  /// Objectif : au moins ce % du temps sur les projets (0 : pas d'objectif).
+  final int buildTarget;
   final GuichetStats? guichet;
   final List<ReportLine> members;
   final List<ReportTask> tasks;

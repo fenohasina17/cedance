@@ -18,6 +18,8 @@ const DATA = path.resolve(env.DATA_DIR || './data');
 const APP_URL = (env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const MAX_FILE = Number(env.MAX_FILE_MB || 25) * 1024 * 1024;
 // Tâches en cours par personne : au-delà, on prévient (finir avant de commencer). 0 : pas de limite.
+// Part du temps à garder pour les projets (Build), en %. 0 : pas d'objectif.
+const BUILD_TARGET = env.OBJECTIF_BUILD === undefined || env.OBJECTIF_BUILD === '' ? 30 : Math.min(100, Math.max(0, Math.round(Number(env.OBJECTIF_BUILD)) || 0));
 const WIP = env.LIMITE_EN_COURS === undefined || env.LIMITE_EN_COURS === '' ? 3 : Math.max(0, Math.floor(Number(env.LIMITE_EN_COURS)) || 0);
 const CORS = (env.CORS_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
 const PUBLIC = path.join(import.meta.dirname, 'public');
@@ -585,11 +587,14 @@ function report(url) {
     build_spent: l.filter((t) => t.kind === 'build').reduce((n, t) => n + t.spent, 0),
     late: l.filter((t) => t.late).length,
   });
+  // Part du temps passé sur les projets, en % (null sans temps saisi).
+  const share = (x) => (x.spent ? Math.round((x.build_spent * 100) / x.spent) : null);
   // Guichet : avis donnés pendant la période (une demande rouverte peut en recevoir plusieurs).
   const avis = all('SELECT * FROM feedback WHERE created_at>=? AND created_at<?', a, b);
   const note = (l) => ({ rated: l.length, satisfaction: l.length ? Math.round((l.reduce((n, x) => n + x.rating, 0) / l.length) * 10) / 10 : null });
   const members = all('SELECT * FROM users WHERE active=1 OR id IN (SELECT DISTINCT assignee_id FROM tasks) ORDER BY name')
     .map((u) => ({ id: u.id, name: u.name, ...sum(tasks.filter((t) => t.assignee_id === u.id)), ...note(avis.filter((x) => x.assignee_id === u.id)) }))
+    .map((m) => ({ ...m, build_share: share(m) }))
     .filter((m) => m.done || m.spent || m.rated || get('SELECT active FROM users WHERE id=?', m.id).active);
   const guichet = {
     received: get('SELECT COUNT(*) n FROM requests WHERE created_at>=? AND created_at<?', a, b).n,
@@ -609,7 +614,8 @@ function report(url) {
         resolved: fixed.length, resolved_ok: fixed.filter((x) => x.s.fix === 'met').length };
     })(),
   };
-  return { from, to, totals: sum(tasks), members, tasks, guichet };
+  const totals = sum(tasks);
+  return { from, to, totals: { ...totals, build_share: share(totals) }, build_target: BUILD_TARGET, members, tasks, guichet };
 }
 on('GET', '/api/report', ({ url }) => report(url));
 // Cellule CSV pour Excel (séparateur « ; ») ; une formule en tête de cellule est neutralisée par une apostrophe.
@@ -627,9 +633,13 @@ on('GET', '/api/report\\.csv', ({ url, res }) => {
     lines.push([t.title, t.kind === 'build' ? 'Build' : 'Run', t.project || '', name(t.assignee_id), STATUS[t.status],
       t.done_at ? new Date(t.done_at).toLocaleDateString('fr-FR') : '', h(t.planned), h(t.spent), t.late ? 'Oui' : '']);
   }
-  lines.push([], ['Membre', 'Terminées', 'dont Run', 'dont Build', 'Prévu (h)', 'Passé (h)', 'Passé Run (h)', 'Passé Build (h)', 'En retard']);
+  lines.push([], ['Membre', 'Terminées', 'dont Run', 'dont Build', 'Prévu (h)', 'Passé (h)', 'Passé Run (h)', 'Passé Build (h)', 'Part Build (%)', 'En retard']);
   for (const m of [...r.members, { name: 'Total', ...r.totals }]) {
-    lines.push([m.name, m.done, m.run_done, m.build_done, h(m.planned), h(m.spent), h(m.run_spent), h(m.build_spent), m.late]);
+    lines.push([m.name, m.done, m.run_done, m.build_done, h(m.planned), h(m.spent), h(m.run_spent), h(m.build_spent), m.build_share ?? '', m.late]);
+  }
+  if (r.build_target) {
+    const ok = r.totals.build_share === null ? 'Aucun temps saisi' : r.totals.build_share >= r.build_target ? 'Atteint' : 'Non atteint';
+    lines.push([], ['Objectif Build (% du temps)', 'Part Build (%)', 'Résultat'], [r.build_target, r.totals.build_share ?? '', ok]);
   }
   const g = r.guichet, sat = (v) => (v === null || v === undefined ? '' : String(v).replace('.', ','));
   lines.push([], ['Guichet', 'Demandes reçues', 'Demandes réglées', 'Avis', 'Satisfaction moyenne (/5)', 'Signalées non résolues',
