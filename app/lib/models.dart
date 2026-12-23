@@ -207,6 +207,7 @@ class Boot {
         mail = _b(j['mail']),
         push = _b(j['push']),
         maxFile = _i(j['maxFile']),
+        wip = _i(j['wip']),
         today = _s(j['today']),
         users = _list(j['users'], User.fromJson),
         projects = _list(j['projects'], Project.fromJson),
@@ -229,6 +230,9 @@ class Boot {
   final User me;
   final bool mail, push;
   final int maxFile, unread;
+
+  /// Tâches « En cours » par personne avant l'alerte (0 : pas de limite).
+  final int wip;
   final String today;
   final List<User> users;
   final List<Project> projects;

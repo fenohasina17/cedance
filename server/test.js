@@ -1071,3 +1071,35 @@ test('mots de passe : avertir avant d’écrire, masquer ou garder, et le guiche
   assert.match((await chef('GET', `/api/tasks/${task}`)).j.task.description, /^mysqldump -u backup -p•••••• erp : Access denied\n/);
   await chef('DELETE', `/api/supervision/${src.id}`);
 });
+
+test('tâches en cours : au-delà de 3 par personne, la réponse prévient, sans bloquer', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const noa = await member(chef, 'Noa', 'noa@t.mg');
+  const ivo = await member(chef, 'Ivo', 'ivo@t.mg');
+  const noaId = (await noa('GET', '/api/boot')).j.me.id, ivoId = (await ivo('GET', '/api/boot')).j.me.id;
+  assert.equal((await noa('GET', '/api/boot')).j.wip, 3, 'limite par défaut');
+  const mk = async (title, extra = {}) => (await noa('POST', '/api/tasks', { title, ...extra })).j.id;
+  const [t1, t2, t3, t4] = [await mk('Câblage salle 1'), await mk('Câblage salle 2'), await mk('Câblage salle 3'), await mk('Câblage salle 4')];
+
+  // Jusqu'à 3 tâches en cours : rien à signaler.
+  for (const t of [t1, t2, t3]) assert.equal((await noa('PATCH', `/api/tasks/${t}`, { status: 'doing' })).j.wip, undefined);
+  // La 4e, lancée avec le chronomètre : la réponse le dit, mais la tâche passe bien « En cours ».
+  let r = await noa('POST', `/api/tasks/${t4}/timer`, { action: 'start' });
+  assert.deepEqual([r.s, r.j.wip], [200, { user_id: noaId, name: 'Noa', count: 4, limit: 3 }]);
+  assert.equal((await noa('GET', `/api/tasks/${t4}`)).j.task.status, 'doing');
+  await noa('POST', `/api/tasks/${t4}/timer`, { action: 'stop' });
+  // Une tâche déjà en cours qui avance : pas de nouvelle alerte.
+  assert.equal((await noa('PATCH', `/api/tasks/${t4}`, { progress: 50 })).j.wip, undefined);
+  // Une étape cochée fait passer la tâche « En cours » : même alerte.
+  const t5 = await mk('Câblage salle 5', { steps: ['Tirer les câbles', 'Brasser'] });
+  const st = (await noa('GET', `/api/tasks/${t5}`)).j.steps[0].id;
+  assert.equal((await noa('PATCH', `/api/steps/${st}`, { done: true })).j.wip.count, 5);
+
+  // Le responsable confie une tâche en cours : c'est la charge de la personne qui la reçoit qui compte.
+  assert.equal((await chef('PATCH', `/api/tasks/${t2}`, { assignee_id: ivoId })).j.wip, undefined, 'Ivo en a une seule');
+  assert.equal((await chef('PATCH', `/api/tasks/${t1}`, { status: 'done' })).j.wip, undefined);
+  r = await chef('PATCH', `/api/tasks/${t1}`, { status: 'doing' });
+  assert.deepEqual(r.j.wip, { user_id: noaId, name: 'Noa', count: 4, limit: 3 });
+  for (const t of [t1, t2, t3, t4, t5]) await chef('DELETE', `/api/tasks/${t}`);
+});

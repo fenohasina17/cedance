@@ -191,8 +191,10 @@ class _BoardViewState extends State<BoardView> {
       ]);
     });
 
+    final over = s.overLimit;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 12), child: bar),
+      if (over.isNotEmpty) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: _WipAlert(over, s.boot!.wip)),
       Expanded(
         child: all.isEmpty && searching
             ? Padding(
@@ -224,6 +226,48 @@ class _BoardViewState extends State<BoardView> {
               }),
       ),
     ]);
+  }
+}
+
+/// Alerte : des membres ont plus de tâches « En cours » que la limite. Toucher un nom filtre le tableau sur lui.
+class _WipAlert extends StatelessWidget {
+  const _WipAlert(this.over, this.limit);
+  final List<(User, int)> over;
+  final int limit;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Store.of(context);
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      decoration: BoxDecoration(color: cs.hotBg, border: Border.all(color: cs.hot.withValues(alpha: .35)), borderRadius: BorderRadius.circular(12)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.speed, color: cs.hot)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Trop de tâches en cours', style: TextStyle(fontWeight: FontWeight.w700, color: cs.onSurface)),
+            const SizedBox(height: 2),
+            Text(
+                MediaQuery.sizeOf(context).width < 640
+                    ? 'Limite : $limit par personne. Finir avant de commencer.'
+                    : 'Limite : $limit par personne. Finir avant de commencer : terminez une tâche, ou remettez « À faire » ce qui attend.',
+                style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, runSpacing: 6, children: [
+              for (final (u, n) in over)
+                ActionChip(
+                  avatar: Avatar(u, size: 22),
+                  label: Text('${u.id == s.me.id ? 'Vous' : u.first} · $n en cours'),
+                  tooltip: u.id == s.me.id ? 'Voir mes tâches' : 'Voir les tâches de ${u.first}',
+                  onPressed: () => s.setFilter('who', '${u.id}'),
+                ),
+            ]),
+          ]),
+        ),
+      ]),
+    );
   }
 }
 

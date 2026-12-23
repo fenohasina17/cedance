@@ -17,6 +17,8 @@ const PORT = Number(env.PORT || 3000);
 const DATA = path.resolve(env.DATA_DIR || './data');
 const APP_URL = (env.APP_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const MAX_FILE = Number(env.MAX_FILE_MB || 25) * 1024 * 1024;
+// Tâches en cours par personne : au-delà, on prévient (finir avant de commencer). 0 : pas de limite.
+const WIP = env.LIMITE_EN_COURS === undefined || env.LIMITE_EN_COURS === '' ? 3 : Math.max(0, Math.floor(Number(env.LIMITE_EN_COURS)) || 0);
 const CORS = (env.CORS_ORIGINS || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
 const PUBLIC = path.join(import.meta.dirname, 'public');
 const UPLOADS = path.join(DATA, 'uploads');
@@ -396,7 +398,7 @@ on('GET', '/api/boot', ({ user }) => {
   const since = new Date(Date.now() - 30 * 864e5).toISOString();
   me.timer = get('SELECT task_id, started_at FROM times WHERE user_id=? AND ended_at IS NULL', user.id) || null;
   return {
-    me, mail: !!mailer, push: !!FCM, maxFile: MAX_FILE, today: today(),
+    me, mail: !!mailer, push: !!FCM, maxFile: MAX_FILE, today: today(), wip: WIP,
     users: all('SELECT * FROM users ORDER BY active DESC, name').map(pubUser),
     projects: all(`SELECT p.*, COUNT(t.id) total, COALESCE(SUM(t.status='done'),0) done, COALESCE(ROUND(AVG(t.progress)),0) progress
       FROM projects p LEFT JOIN tasks t ON t.project_id=p.id GROUP BY p.id ORDER BY p.archived, p.due IS NULL, p.due, p.name`),
@@ -444,6 +446,17 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
   };
 });
 
+// ---------- Limite de tâches en cours ----------
+// Après un changement : si la tâche vient de passer « En cours » (ou de changer de main) et que la personne
+// dépasse la limite, la réponse le dit. Rien n'est bloqué : l'application prévient, le tableau le montre.
+function overLimit(before) {
+  const t = get('SELECT id, status, assignee_id FROM tasks WHERE id=?', before.id);
+  if (!WIP || t?.status !== 'doing' || (before.status === 'doing' && before.assignee_id === t.assignee_id)) return undefined;
+  const count = get("SELECT COUNT(*) n FROM tasks WHERE assignee_id=? AND status='doing'", t.assignee_id).n;
+  if (count <= WIP) return undefined;
+  return { user_id: t.assignee_id, name: get('SELECT name FROM users WHERE id=?', t.assignee_id).name, count, limit: WIP };
+}
+
 // ---------- Étapes (sous-tâches) : l'avancement suit les étapes cochées ----------
 function syncSteps(t, user) {
   const s = get('SELECT COUNT(*) n, COALESCE(SUM(done),0) d FROM steps WHERE task_id=?', t.id);
@@ -472,7 +485,7 @@ on('POST', '/api/tasks/(\\d+)/steps', ({ user, p, body }) => tx(() => {
   const pos = get('SELECT COALESCE(MAX(position),0)+1 n FROM steps WHERE task_id=?', t.id).n;
   run('INSERT INTO steps(task_id,title,position,created_at) VALUES(?,?,?,?)', t.id, title, pos, now());
   syncSteps(t, user);
-  return { ok: true, task: t.id };
+  return { ok: true, task: t.id, wip: overLimit(t) };
 }));
 on('PATCH', '/api/steps/(\\d+)', ({ user, p, body }) => tx(() => {
   const s = step(p[0]), t = task(s.task_id);
@@ -482,14 +495,14 @@ on('PATCH', '/api/steps/(\\d+)', ({ user, p, body }) => tx(() => {
   run('UPDATE steps SET title=?, done=? WHERE id=?', title, done, s.id);
   if (done && !s.done) log(t.id, user, `a terminé l’étape « ${title} »`);
   syncSteps(t, user);
-  return { ok: true, task: t.id };
+  return { ok: true, task: t.id, wip: overLimit(t) };
 }));
 on('DELETE', '/api/steps/(\\d+)', ({ user, p }) => tx(() => {
   const s = step(p[0]), t = task(s.task_id);
   canWork(user, t);
   run('DELETE FROM steps WHERE id=?', s.id);
   syncSteps(t, user);
-  return { ok: true, task: t.id };
+  return { ok: true, task: t.id, wip: overLimit(t) };
 }));
 
 // ---------- Temps passé : chronomètre et saisie manuelle ----------
@@ -514,7 +527,7 @@ on('POST', '/api/tasks/(\\d+)/timer', ({ user, p, body }) => tx(() => {
       run("UPDATE tasks SET status='doing', updated_at=? WHERE id=?", now(), t.id);
       log(t.id, user, `a changé le statut : ${STATUS.todo} → ${STATUS.doing}`);
     }
-    return { ok: true, task: t.id };
+    return { ok: true, task: t.id, wip: overLimit(t) };
   }
   if (body.action === 'stop') {
     const r = get('SELECT 1 FROM times WHERE user_id=? AND task_id=? AND ended_at IS NULL', user.id, t.id);
@@ -1048,7 +1061,7 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
     notify([t.creator_id, n.assignee_id], user, t.id, `${user.name} a marqué « ${n.title} » comme ${STATUS[n.status].toLowerCase()}`);
   }
   if (n.status !== t.status && n.status === 'done') requestDone(t.id, user);
-  return { ok: true, task: t.id };
+  return { ok: true, task: t.id, wip: overLimit(t) };
 }));
 
 on('DELETE', '/api/tasks/(\\d+)', ({ user, p }) => {

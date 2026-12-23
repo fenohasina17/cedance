@@ -150,8 +150,9 @@ class AppState extends ChangeNotifier {
   /// Exécute une action, puis recharge. Renvoie le message d'erreur s'il y en a un.
   Future<String?> act(Future<dynamic> Function(Api api) fn) async {
     lastError = null;
+    lastResult = null;
     try {
-      await fn(api!);
+      lastResult = await fn(api!);
       await refresh();
       changes.value++;
       return null;
@@ -163,6 +164,21 @@ class AppState extends ChangeNotifier {
 
   /// La dernière erreur de [act], avec ses détails (par exemple l'avertissement « mot de passe »).
   ApiException? lastError;
+
+  /// La dernière réponse de [act] (par exemple l'alerte « trop de tâches en cours »).
+  dynamic lastResult;
+
+  /// Les membres qui ont plus de tâches « En cours » que la limite, du plus chargé au moins chargé.
+  List<(User, int)> get overLimit {
+    final limit = boot!.wip;
+    if (limit <= 0) return const [];
+    final n = <int, int>{};
+    for (final t in boot!.tasks) {
+      if (t.status == 'doing') n[t.assigneeId] = (n[t.assigneeId] ?? 0) + 1;
+    }
+    final out = [for (final u in activeUsers) if ((n[u.id] ?? 0) > limit) (u, n[u.id]!)];
+    return out..sort((a, b) => b.$2.compareTo(a.$2));
+  }
 
   // ---------- Raccourcis de lecture ----------
   User user(int? id) => boot!.users.firstWhere((u) => u.id == id,

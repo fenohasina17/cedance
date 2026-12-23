@@ -62,12 +62,23 @@ Future<bool> run(BuildContext context, Future<dynamic> Function(dynamic api) fn,
     if (choice == 'mask') done = '${ok ?? ''} Le mot de passe a été masqué.'.trim();
   }
   if (!context.mounted) return err == null;
+  final wip = st.lastResult is Map ? (st.lastResult as Map)['wip'] : null;
   if (err != null) {
     toast(context, err);
+  } else if (wip is Map) {
+    toast(context, wipText(wip, st.me.id));
   } else if (done != null) {
     toast(context, done);
   }
   return err == null;
+}
+
+/// « Vous avez maintenant 4 tâches en cours… » : la réponse du serveur quand une tâche dépasse la limite.
+String wipText(Map w, int meId) {
+  final n = w['count'], limit = w['limit'];
+  return w['user_id'] == meId
+      ? 'Vous avez maintenant $n tâches en cours, pour une limite de $limit. Terminez-en une avant d’en commencer une autre.'
+      : '${w['name']} a maintenant $n tâches en cours, pour une limite de $limit.';
 }
 
 /// Garde-fou : un texte ou un fichier semble contenir un mot de passe. Renvoie « mask », « keep » ou null (ne rien envoyer).
