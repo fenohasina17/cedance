@@ -175,7 +175,8 @@ class _ReportScreenState extends State<ReportScreen> {
                                 children: [
                                   _SplitBar(
                                       run: r.totals.runSpent,
-                                      buildMin: r.totals.buildSpent),
+                                      buildMin: r.totals.buildSpent,
+                                      target: r.buildTarget),
                                   const SizedBox(height: 12),
                                   Wrap(spacing: 24, runSpacing: 8, children: [
                                     _Legend(
@@ -189,6 +190,10 @@ class _ReportScreenState extends State<ReportScreen> {
                                         detail:
                                             '${h(r.totals.buildSpent)} · ${pct(r.totals.buildSpent, r.totals.spent)} · ${r.totals.buildDone} ${plural(r.totals.buildDone, 'terminée')}'),
                                   ]),
+                                  if (r.buildTarget > 0) ...[
+                                    const SizedBox(height: 12),
+                                    _BuildGoal(r.totals, r.buildTarget),
+                                  ],
                                   const SizedBox(height: 8),
                                   Text(
                                       'Run : tâches ponctuelles et quotidiennes (exploitation). Build : tâches rattachées à un projet. Temps passé = chronomètre et saisies de la semaine.',
@@ -223,7 +228,7 @@ class _ReportScreenState extends State<ReportScreen> {
                                         height: 8),
                                     const SizedBox(height: 6),
                                     Text(
-                                        'Run ${h(m.runSpent)} · Build ${h(m.buildSpent)}${m.late > 0 ? ' · ${m.late} en retard' : ''}'
+                                        'Run ${h(m.runSpent)} · Build ${h(m.buildSpent)}${m.buildShare != null ? ' (${m.buildShare} %)' : ''}${m.late > 0 ? ' · ${m.late} en retard' : ''}'
                                         '${m.satisfaction != null ? ' · guichet ${rating(m.satisfaction!)}/5 (${m.rated} avis)' : ''}',
                                         style: small),
                                   ]),
@@ -342,14 +347,83 @@ class _GuichetReport extends StatelessWidget {
   }
 }
 
-class _SplitBar extends StatelessWidget {
-  const _SplitBar(
-      {required this.run, required this.buildMin, this.height = 14});
-  final int run, buildMin;
-  final double height;
+/// Objectif Build : atteint ou non, et combien de temps il aurait fallu de plus sur les projets.
+class _BuildGoal extends StatelessWidget {
+  const _BuildGoal(this.totals, this.target);
+  final ReportLine totals;
+  final int target;
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final share = totals.buildShare;
+    final (IconData icon, Color color, String text) = switch (share) {
+      null => (
+          Icons.flag_outlined,
+          cs.onSurfaceVariant,
+          'Objectif : au moins $target % du temps sur les projets. Aucun temps saisi cette semaine.'
+        ),
+      final s when s >= target => (
+          Icons.check_circle_outline,
+          cs.ok,
+          'Objectif atteint : $s % du temps sur les projets, pour au moins $target %.'
+        ),
+      final s => (
+          Icons.warning_amber_rounded,
+          cs.hot,
+          'Objectif non atteint : $s % du temps sur les projets, pour au moins $target %. '
+              'Le Run déborde : il aurait fallu ${dur((target * totals.spent / 100 - totals.buildSpent).ceil())} de plus sur les projets.'
+        ),
+    };
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Icon(icon, size: 20, color: color),
+      const SizedBox(width: 8),
+      Expanded(
+          child: Text(text,
+              style: TextStyle(
+                  color: share == null ? cs.onSurfaceVariant : color,
+                  fontWeight: share == null ? null : FontWeight.w600))),
+    ]);
+  }
+}
+
+class _SplitBar extends StatelessWidget {
+  const _SplitBar(
+      {required this.run,
+      required this.buildMin,
+      this.height = 14,
+      this.target = 0});
+  final int run, buildMin;
+  final double height;
+
+  /// Objectif Build en % : un repère à (100 − objectif) % de la barre.
+  final int target;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bar = _bar(cs);
+    if (target <= 0 || target >= 100) return bar;
+    return Semantics(
+      container: true,
+      label: 'Objectif : au moins $target % de Build',
+      child: SizedBox(
+        height: height + 10,
+        child: Stack(alignment: Alignment.center, children: [
+          bar,
+          Align(
+            alignment: Alignment((100 - target) / 50 - 1, 0),
+            child: Container(
+                width: 3,
+                decoration: BoxDecoration(
+                    color: cs.onSurface,
+                    borderRadius: BorderRadius.circular(2))),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _bar(ColorScheme cs) {
     final build = buildMin;
     final total = run + build;
     return ClipRRect(
