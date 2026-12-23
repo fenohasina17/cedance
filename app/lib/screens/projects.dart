@@ -5,6 +5,7 @@ import '../models.dart';
 import '../widgets.dart';
 import 'forms.dart';
 import 'shell.dart';
+import 'templates.dart';
 
 class ProjectsView extends StatelessWidget {
   const ProjectsView({super.key});
@@ -86,6 +87,7 @@ class ProjectsView extends StatelessWidget {
                           ),
                       ]),
               ),
+              const TemplatesSection(),
               if (arch.isNotEmpty)
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,

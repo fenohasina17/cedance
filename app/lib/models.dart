@@ -71,6 +71,22 @@ class Routine {
   final String title, description, days;
 }
 
+/// Modèle de procédure (« Arrivée d’un employé ») : une tâche type et ses étapes.
+class Template {
+  Template.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        title = _s(j['title']),
+        description = _s(j['description']),
+        priority = _i(j['priority']).clamp(1, 4),
+        minutes = _i(j['minutes']),
+        creatorId = _in(j['creator_id']),
+        steps = [for (final x in (j['steps'] as List? ?? const [])) '$x'];
+  final int id, priority, minutes;
+  final int? creatorId;
+  final String title, description;
+  final List<String> steps;
+}
+
 class Task {
   Task.fromJson(Map<String, dynamic> j)
       : id = _i(j['id']),
@@ -187,6 +203,7 @@ class Boot {
         users = _list(j['users'], User.fromJson),
         projects = _list(j['projects'], Project.fromJson),
         routines = _list(j['routines'], Routine.fromJson),
+        templates = _list(j['templates'], Template.fromJson),
         tasks = _list(j['tasks'], Task.fromJson),
         help = _list(j['help'], HelpRequest.fromJson),
         notifs = _list(j['notifs'], Notif.fromJson),
@@ -200,6 +217,9 @@ class Boot {
   final List<User> users;
   final List<Project> projects;
   final List<Routine> routines;
+
+  /// Modèles de procédures : une tâche type et ses étapes.
+  final List<Template> templates;
   final List<Task> tasks;
   final List<HelpRequest> help;
   final List<Notif> notifs;
