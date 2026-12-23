@@ -12,6 +12,7 @@ import '../widgets.dart';
 import 'forms.dart';
 import 'guichet.dart';
 import 'parc.dart';
+import 'solutions.dart';
 import 'templates.dart';
 
 bool get _hasCamera => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
@@ -28,8 +29,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   String? _error;
   double? _dragProgress;
   int _tab = 0;
-  final _comment = TextEditingController(), _step = TextEditingController();
-  bool _sending = false, _uploading = false;
+  final _comment = TextEditingController(), _step = TextEditingController(), _solution = TextEditingController();
+  bool _sending = false, _uploading = false, _savingSolution = false;
   late final _store = Store.read(context);
 
   @override
@@ -45,6 +46,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     _store.changes.removeListener(_onChange);
     _comment.dispose();
     _step.dispose();
+    _solution.dispose();
     super.dispose();
   }
 
@@ -88,6 +90,47 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     if (t.isEmpty) return;
     if (await _do((a) => a.post('/api/tasks/${widget.taskId}/steps', {'title': t}))) _step.clear();
   }
+
+  Future<void> _saveSolution() async {
+    if (_solution.text.trim().isEmpty) return toast(context, 'Écrivez en une ligne ce qui a réglé le problème.');
+    setState(() => _savingSolution = true);
+    if (await _do((a) => a.patch('/api/tasks/${widget.taskId}', {'solution': _solution.text.trim()}), 'Solution enregistrée.')) _solution.clear();
+    if (mounted) setState(() => _savingSolution = false);
+  }
+
+  // Tâche terminée sans solution : on demande, sans bloquer, comment elle a été résolue.
+  Widget _solutionPrompt(ColorScheme cs, TextStyle small) => Container(
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        decoration: BoxDecoration(
+            color: cs.primaryContainer.withValues(alpha: .35),
+            border: Border.all(color: cs.primary.withValues(alpha: .3)),
+            borderRadius: BorderRadius.circular(8)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Icon(Icons.lightbulb_outline, size: 20, color: cs.primary),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Comment l’avez-vous résolue ?', style: TextStyle(fontWeight: FontWeight.w700))),
+          ]),
+          const SizedBox(height: 4),
+          Text('Une ligne suffit : la prochaine fois, l’équipe la retrouvera dans la base de connaissances.', style: small),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _solution,
+            minLines: 1,
+            maxLines: 5,
+            textCapitalization: TextCapitalization.sentences,
+            onTapOutside: (_) => FocusScope.of(context).unfocus(),
+            decoration: const InputDecoration(hintText: solutionHint),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton.icon(
+                onPressed: _savingSolution ? null : _saveSolution, icon: const Icon(Icons.check), label: const Text('Enregistrer la solution')),
+          ),
+        ]),
+      );
 
   Future<void> _uploadBytes(String name, Uint8List bytes) async {
     final max = _store.boot!.maxFile;
@@ -252,6 +295,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         ),
       if (d.request != null) DemandeInfo(d.request!, canWork: d.canWork, onChanged: _load),
       if (t.description.isNotEmpty) ...[const SizedBox(height: 12), SelectableText(t.description)],
+      if (!t.isDone && d.similar.isNotEmpty) SimilarSolutions(d.similar),
       const SizedBox(height: 16),
       Row(children: [
         metric('Prévu', Text(t.minutes > 0 ? dur(t.minutes) : '—')),
@@ -324,6 +368,12 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
           ]),
       ] else
         Text('Seuls la personne assignée, ses aides et le responsable peuvent faire avancer cette tâche.', style: small),
+      if (t.solution.isNotEmpty)
+        _SolutionCard(t.solution, onEdit: !d.canWork ? null : () async {
+          if (await noteSolution(context, t)) _load();
+        })
+      else if (t.isDone && d.canWork && t.routineId == null)
+        _solutionPrompt(cs, small),
       if (d.help.where((h) => h.isLive).isNotEmpty) ...[
         const SizedBox(height: 12),
         for (final hr in d.help.where((h) => h.isLive)) _HelpCard(hr),
@@ -564,6 +614,33 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
 
   void _edit(TaskDetail d) {
     showForm(context, 'Modifier la tâche', (c) => _EditForm(d, onSaved: _load));
+  }
+}
+
+class _SolutionCard extends StatelessWidget {
+  const _SolutionCard(this.text, {this.onEdit});
+  final String text;
+  final VoidCallback? onEdit;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: EdgeInsets.fromLTRB(14, 10, onEdit == null ? 14 : 4, 12),
+      decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .6), borderRadius: BorderRadius.circular(8)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.lightbulb, size: 20, color: cs.primary)),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Solution', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
+            const SizedBox(height: 2),
+            SelectableText(text),
+          ]),
+        ),
+        if (onEdit != null) IconButton(tooltip: 'Modifier la solution', onPressed: onEdit, icon: const Icon(Icons.edit_outlined, size: 20)),
+      ]),
+    );
   }
 }
 

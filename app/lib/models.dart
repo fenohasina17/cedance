@@ -104,6 +104,7 @@ class Task {
         due = _sn(j['due']),
         createdAt = _s(j['created_at']),
         doneAt = _sn(j['done_at']),
+        solution = _s(j['solution']),
         comments = _i(j['comments']),
         files = _i(j['files']),
         help = _i(j['help']),
@@ -128,6 +129,9 @@ class Task {
   final int? assetId;
   final String title, description, status, createdAt;
   final String? due, doneAt;
+
+  /// Comment la tâche a été résolue, noté en la terminant (base de connaissances).
+  final String solution;
   bool get isDone => status == 'done';
 
   /// Temps restant estimé, en minutes.
@@ -278,6 +282,21 @@ class Sla {
   String get currentBy => waitingTake ? takeBy : fixBy;
 }
 
+/// Une solution de la base de connaissances : la tâche qu'elle a réglée.
+class Solution {
+  Solution.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        title = _s(j['title']),
+        solution = _s(j['solution']),
+        assigneeId = _i(j['assignee_id']),
+        status = _s(j['status']),
+        doneAt = _sn(j['done_at']),
+        asset = j['asset'] is Map ? _s((j['asset'] as Map)['tag']) : '';
+  final int id, assigneeId;
+  final String title, solution, status, asset;
+  final String? doneAt;
+}
+
 class TaskDetail {
   TaskDetail.fromJson(Map<String, dynamic> j)
       : task = Task.fromJson(Map<String, dynamic>.from(j['task'] as Map)),
@@ -296,8 +315,12 @@ class TaskDetail {
         asset = j['asset'] is Map
             ? Asset.fromJson(Map<String, dynamic>.from(j['asset'] as Map))
             : null,
+        similar = _list(j['similar'], Solution.fromJson),
         spentSeconds = _i(j['spent']);
   final Task task;
+
+  /// Solutions déjà trouvées pour un problème proche (tâche en cours seulement).
+  final List<Solution> similar;
   final Demande? request;
   final Asset? asset;
   final List<TaskStep> steps;

@@ -7,6 +7,7 @@ import 'forms.dart';
 import 'parc.dart';
 import 'report.dart';
 import 'shell.dart';
+import 'solutions.dart';
 
 class TeamView extends StatelessWidget {
   const TeamView({super.key});
@@ -45,6 +46,15 @@ class TeamView extends StatelessWidget {
                   subtitle: const Text('Tâches terminées, temps passé, KPI Run / Build, export Excel'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ReportScreen())),
+                ),
+              ),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.lightbulb_outline),
+                  title: const Text('Base de connaissances', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Comment l’équipe a déjà réglé chaque panne : licences, imprimantes, réseau…'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SolutionsScreen())),
                 ),
               ),
               // Sur grand écran, le parc a son onglet ; sur téléphone, il s'ouvre d'ici.

@@ -8,6 +8,7 @@ import 'api.dart';
 
 import 'format.dart';
 import 'models.dart';
+import 'screens/solutions.dart';
 import 'screens/task_detail.dart';
 import 'store.dart';
 import 'theme.dart';
@@ -25,10 +26,15 @@ class Store extends InheritedNotifier<AppState> {
 /// Messagerie de l'application : pour un message affiché après la fermeture d'un écran.
 final rootMessenger = GlobalKey<ScaffoldMessengerState>();
 
-SnackBar _snack(String msg) => SnackBar(
+/// Navigation de l'application : pour ouvrir un écran depuis une alerte ou un message.
+final navigatorKey = GlobalKey<NavigatorState>();
+
+SnackBar _snack(String msg, [SnackBarAction? action]) => SnackBar(
     content: Text(msg),
+    action: action,
+    persist: false,
     behavior: SnackBarBehavior.floating,
-    duration: const Duration(seconds: 4));
+    duration: Duration(seconds: action == null ? 4 : 8));
 
 void toast(BuildContext context, String msg) {
   ScaffoldMessenger.of(context)
@@ -36,10 +42,10 @@ void toast(BuildContext context, String msg) {
     ..showSnackBar(_snack(msg));
 }
 
-void toastRoot(String msg) {
+void toastRoot(String msg, {SnackBarAction? action}) {
   rootMessenger.currentState
     ?..hideCurrentSnackBar()
-    ..showSnackBar(_snack(msg));
+    ..showSnackBar(_snack(msg, action));
 }
 
 /// Lance une action serveur et affiche le message d'erreur ou de réussite.
@@ -421,11 +427,23 @@ class TaskTile extends StatelessWidget {
                   value: t.isDone,
                   shape: const CircleBorder(),
                   onChanged: work
-                      ? (v) => run(
-                          context,
-                          (a) => a.patch('/api/tasks/${t.id}',
-                              {'status': v == true ? 'done' : 'doing'}),
-                          ok: v == true ? 'Tâche terminée.' : 'Tâche rouverte.')
+                      ? (v) async {
+                          // En terminant une tâche ponctuelle, on propose de noter comment elle a été résolue.
+                          final ask = v == true && t.routineId == null && t.solution.isEmpty;
+                          final ok = await run(
+                              context,
+                              (a) => a.patch('/api/tasks/${t.id}',
+                                  {'status': v == true ? 'done' : 'doing'}),
+                              ok: ask ? null : (v == true ? 'Tâche terminée.' : 'Tâche rouverte.'));
+                          if (!ok || !ask) return;
+                          toastRoot('Tâche terminée.',
+                              action: SnackBarAction(
+                                  label: 'Noter la solution',
+                                  onPressed: () {
+                                    final c = navigatorKey.currentContext;
+                                    if (c != null) noteSolution(c, t);
+                                  }));
+                        }
                       : null,
                 ),
                 const SizedBox(width: 4),

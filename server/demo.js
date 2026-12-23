@@ -59,5 +59,14 @@ await call(team.Rado, 'POST', `/api/tasks/${caisse}/help`, { to: [ids.Hery], mes
 await call(team.Rado, 'POST', `/api/tasks/${caisse}/comments`, { body: 'J’ai déjà vérifié la date et l’heure du poste.' });
 const done = await t('Lova', { title: 'Changer le switch du 2e étage', project_id: alasora, priority: 3, minutes: 60 });
 await call(team.Lova, 'POST', `/api/tasks/${done}/time`, { minutes: 75 });
-await call(team.Lova, 'PATCH', `/api/tasks/${done}`, { status: 'done' });
+await call(team.Lova, 'PATCH', `/api/tasks/${done}`, { status: 'done', solution: 'Switch remplacé par le HP 1820 de réserve ; configuration restaurée depuis la sauvegarde du NAS.' });
+// Base de connaissances : des pannes déjà réglées, retrouvées sur « Licence Odoo bloquée sur la caisse 3 ».
+for (const [who, body, solution] of [
+  ['Rado', { title: 'Licence Odoo refusée sur la caisse 1', project_id: odoo, priority: 4, minutes: 30 }, 'Réactiver l’abonnement dans Odoo › Paramètres › Licence, puis redémarrer le poste de caisse.'],
+  ['Tiana', { title: 'Imprimante tickets : bourrage papier au magasin 1', priority: 3, minutes: 20 }, 'Ouvrir le capot, retirer le rouleau, nettoyer le capteur avec un chiffon sec, puis remettre un rouleau 80 mm.'],
+  ['Hery', { title: 'VPN du magasin 2 coupé chaque matin', priority: 3, minutes: 60 }, 'Le routeur redémarrait à 6 h : désactiver le redémarrage programmé dans Système › Planification.'],
+]) {
+  const id = await t(who, body);
+  await call(team[who] || chef, 'PATCH', `/api/tasks/${id}`, { status: 'done', solution });
+}
 console.log('Démonstration prête :', base);

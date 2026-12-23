@@ -4,6 +4,7 @@ import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
 import 'package:cadence/models.dart';
 import 'package:cadence/screens/shell.dart';
+import 'package:cadence/screens/solutions.dart' show solutionHint;
 import 'package:cadence/store.dart';
 import 'package:cadence/widgets.dart' show openTask;
 import 'package:material_ui/material_ui.dart';
@@ -359,6 +360,156 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Base de connaissances : recherche des solutions et ouverture de la tâche', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState();
+    final asked = <String>[];
+    final all = _solutions();
+    s.api = _fakeApi((r) {
+      switch (r.url.path) {
+        case '/api/solutions':
+          final q = r.url.queryParameters['q'] ?? '';
+          asked.add(q);
+          return {'solutions': all.where((x) => (x['title'] as String).toLowerCase().contains(q)).toList(), 'total': all.length};
+        case '/api/tasks/21':
+          return {'task': {...task(21, 'Licence Odoo refusée sur la caisse 1', status: 'done'), 'solution': all.first['solution']}, 'can': {'own': true, 'work': true, 'help': true}, 'spent': 0};
+        case '/api/boot':
+          return null;
+      }
+      return {'ok': true};
+    });
+    Shell.tab.value = 4;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Base de connaissances'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 solutions notées'), findsOneWidget);
+    expect(find.text('Licence Odoo refusée sur la caisse 1'), findsOneWidget);
+    expect(find.text('Rado Be · le 12 novembre 2026'), findsOneWidget);
+    expect(find.text('Hery Ra · le 2 octobre 2026 · IMP-1'), findsOneWidget);
+
+    // La recherche part au serveur après une courte pause de frappe.
+    await tester.enterText(find.byType(TextField), 'odoo');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(asked.last, 'odoo');
+    expect(find.text('1 solution trouvée'), findsOneWidget);
+    expect(find.text('Imprimante tickets : bourrage papier'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'vpn');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('Aucune solution ne correspond à « vpn ».'), findsOneWidget);
+    await tester.tap(find.text('Tout afficher'));
+    await tester.pumpAndSettle();
+    expect(asked.last, '');
+    expect(find.text('2 solutions notées'), findsOneWidget);
+
+    await tester.tap(find.text('Licence Odoo refusée sur la caisse 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Solution'), findsOneWidget);
+    expect(find.text('Réactiver l’abonnement dans Odoo › Paramètres, puis redémarrer la caisse.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Tâche : solutions proches, noter la solution une fois terminée, la retirer', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final s = await _guichetState();
+    final sent = <String>[];
+    var solution = '';
+    s.api = _fakeApi((r) {
+      if (r.method == 'PATCH') sent.add('${r.method} ${r.url.path} ${r.body}');
+      if (r.method == 'PATCH' && r.url.path == '/api/tasks/8') solution = (jsonDecode(r.body) as Map)['solution'] as String;
+      return switch (r.url.path) {
+        '/api/tasks/7' => {
+            'task': task(7, 'Licence Odoo bloquée sur la caisse 3'),
+            'can': {'own': true, 'work': true, 'help': true},
+            'similar': [_solutions().first],
+            'spent': 0,
+          },
+        '/api/tasks/8' => {
+            'task': {...task(8, 'Écran qui clignote', status: 'done'), 'solution': solution},
+            'can': {'own': true, 'work': true, 'help': true},
+            'spent': 0,
+          },
+        '/api/boot' => null,
+        _ => {'ok': true},
+      };
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    final shell = tester.element(find.byType(Shell));
+
+    // Tâche en cours : la solution déjà trouvée pour un problème proche, sans question.
+    openTask(shell, 7);
+    await tester.pumpAndSettle();
+    expect(find.text('Déjà résolu : une solution pour un problème proche'), findsOneWidget);
+    expect(find.text('Réactiver l’abonnement dans Odoo › Paramètres, puis redémarrer la caisse.'), findsOneWidget);
+    expect(find.text('Rado Be · le 12 novembre 2026'), findsOneWidget);
+    expect(find.text('Comment l’avez-vous résolue ?'), findsNothing);
+    await tester.tap(find.byTooltip('Retour'));
+    await tester.pumpAndSettle();
+
+    // Tâche terminée sans solution : la question, puis la solution enregistrée.
+    openTask(shell, 8);
+    await tester.pumpAndSettle();
+    expect(find.text('Comment l’avez-vous résolue ?'), findsOneWidget);
+    expect(find.textContaining('Déjà résolu'), findsNothing);
+    await tester.tap(find.text('Enregistrer la solution'));
+    await tester.pump();
+    expect(find.text('Écrivez en une ligne ce qui a réglé le problème.'), findsOneWidget);
+    expect(sent, isEmpty);
+    await tester.enterText(find.widgetWithText(TextField, solutionHint), '  Câble HDMI changé.  ');
+    await tester.tap(find.text('Enregistrer la solution'));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'PATCH /api/tasks/8 {"solution":"Câble HDMI changé."}');
+    expect(find.text('Comment l’avez-vous résolue ?'), findsNothing);
+    expect(find.text('Câble HDMI changé.'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Modifier la solution'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retirer'));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'PATCH /api/tasks/8 {"solution":""}');
+    expect(find.text('Comment l’avez-vous résolue ?'), findsOneWidget, reason: 'la question revient');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Ma journée : en cochant une tâche, « Noter la solution » ouvre la question', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    final s = await _guichetState(tasks: [task(9, 'Écran qui clignote', due: today)]);
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
+      return r.url.path == '/api/boot' ? null : {'ok': true};
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    expect(sent, ['PATCH /api/tasks/9 {"status":"done"}']);
+    expect(find.text('Tâche terminée.'), findsOneWidget);
+    await tester.tap(find.text('Noter la solution'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(find.descendant(of: dialog, matching: find.text('Comment l’avez-vous résolue ?')), findsOneWidget);
+    expect(find.descendant(of: dialog, matching: find.text('Écran qui clignote')), findsOneWidget);
+    expect(find.text('Retirer'), findsNothing);
+    await tester.enterText(find.descendant(of: dialog, matching: find.byType(TextField)), 'Câble HDMI changé.');
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'PATCH /api/tasks/9 {"solution":"Câble HDMI changé."}');
+    expect(find.text('Solution enregistrée.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Tableau sur téléphone : recherche, bouton Filtres, panneau et puces des filtres actifs', (tester) async {
     tester.view.physicalSize = const Size(1179, 2556);
     tester.view.devicePixelRatio = 3;
@@ -451,6 +602,11 @@ Api _fakeApi(Object? Function(http.Request r) reply) => Api('http://test',
           ? http.Response('{"error":"Introuvable."}', 404, headers: {'content-type': 'application/json'})
           : http.Response(jsonEncode(j), 200, headers: {'content-type': 'application/json; charset=utf-8'});
     }));
+
+List<Map<String, dynamic>> _solutions() => [
+      {'id': 21, 'title': 'Licence Odoo refusée sur la caisse 1', 'solution': 'Réactiver l’abonnement dans Odoo › Paramètres, puis redémarrer la caisse.', 'assignee_id': 2, 'status': 'done', 'done_at': '2026-11-12T07:00:00Z', 'asset': null, 'score': 3},
+      {'id': 22, 'title': 'Imprimante tickets : bourrage papier', 'solution': 'Nettoyer le capteur, remettre un rouleau 80 mm.', 'assignee_id': 1, 'status': 'done', 'done_at': '2026-10-02T07:00:00Z', 'asset': {'id': 2, 'tag': 'IMP-1', 'model': 'HP LaserJet'}, 'score': 0},
+    ];
 
 List<Map<String, dynamic>> _assets() {
   final soon = DateTime.now().add(const Duration(days: 10)).toIso8601String().substring(0, 10);

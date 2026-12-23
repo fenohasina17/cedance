@@ -114,6 +114,7 @@ function addColumn(table, col, def) {
 addColumn('requests', 'taken_at', 'TEXT');
 addColumn('requests', 'sla_alert', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('tasks', 'asset_id', 'INTEGER REFERENCES assets(id) ON DELETE SET NULL');
+addColumn('tasks', 'solution', "TEXT NOT NULL DEFAULT ''");
 db.exec('CREATE INDEX IF NOT EXISTS tasks_asset ON tasks(asset_id)');
 db.exec('UPDATE requests SET taken_at=(SELECT created_at FROM tasks WHERE tasks.id=requests.task_id) WHERE taken_at IS NULL AND task_id IS NOT NULL');
 const cache = new Map();
@@ -374,6 +375,8 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
     spent: get('SELECT COALESCE(SUM(seconds),0) n FROM times WHERE task_id=? AND ended_at IS NOT NULL', t.id).n,
     request: (() => { const r = get('SELECT * FROM requests WHERE task_id=?', t.id); return r ? teamView(r, queues(), []) : null; })(),
     asset: t.asset_id ? get('SELECT id,tag,kind,model,serial,holder,site,status,warranty FROM assets WHERE id=?', t.asset_id) : null,
+    // Une tâche en cours montre les solutions déjà trouvées pour un problème proche.
+    similar: t.status === 'done' ? [] : similarTo(t),
   };
 });
 
@@ -944,6 +947,7 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
     if ('assignee_id' in body && Number(body.assignee_id) !== t.assignee_id) n.assignee_id = assigneeFor(user, body.assignee_id).id;
   }
   if ('asset_id' in body) n.asset_id = assetRef(body.asset_id)?.id ?? null;
+  if ('solution' in body) n.solution = text(body.solution, 'Solution', 2000);
   if ('progress' in body) {
     n.progress = int(body.progress, 'Avancement', 0, 100);
     if (n.progress === 100) n.status = 'done';
@@ -967,8 +971,9 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
   if (n.title !== t.title || n.description !== t.description) log(t.id, user, 'a modifié le titre ou la description');
   if (n.project_id !== t.project_id) log(t.id, user, 'a changé le projet');
   if (n.asset_id !== t.asset_id) log(t.id, user, n.asset_id ? `a rattaché le matériel ${asset(n.asset_id).tag}` : 'a retiré le matériel');
-  run(`UPDATE tasks SET title=?,description=?,project_id=?,assignee_id=?,priority=?,status=?,progress=?,minutes=?,due=?,asset_id=?,updated_at=?,done_at=? WHERE id=?`,
-    n.title, n.description, n.project_id, n.assignee_id, n.priority, n.status, n.progress, n.minutes, n.due, n.asset_id, now(), n.done_at, t.id);
+  if (n.solution !== t.solution) log(t.id, user, !n.solution ? 'a retiré la solution' : t.solution ? 'a modifié la solution' : 'a noté la solution');
+  run(`UPDATE tasks SET title=?,description=?,project_id=?,assignee_id=?,priority=?,status=?,progress=?,minutes=?,due=?,asset_id=?,solution=?,updated_at=?,done_at=? WHERE id=?`,
+    n.title, n.description, n.project_id, n.assignee_id, n.priority, n.status, n.progress, n.minutes, n.due, n.asset_id, n.solution, now(), n.done_at, t.id);
   if (n.assignee_id !== t.assignee_id) notify([n.assignee_id], user, t.id, `${user.name} vous a assigné : ${n.title}`, n.description);
   if (n.status !== t.status && (n.status === 'done' || n.status === 'blocked') && !t.routine_id) {
     notify([t.creator_id, n.assignee_id], user, t.id, `${user.name} a marqué « ${n.title} » comme ${STATUS[n.status].toLowerCase()}`);
@@ -1095,6 +1100,59 @@ on('PATCH', '/api/projects/(\\d+)', ({ user, p, body }) => {
     'due' in body ? date(body.due) : x.due, 'archived' in body ? (body.archived ? 1 : 0) : x.archived, x.id);
   return { ok: true };
 });
+// ---------- Base de connaissances : la solution notée en fin de tâche ----------
+// Recherche sans accents ni pluriels (« imprimantes bloquées » trouve « Imprimante bloquée »), et solutions proches d'une tâche.
+const STOP = new Set(('le la les un une des du de au aux et ou en sur sous pour par avec sans dans ne pas plus que qui quoi est sont ce cet ' +
+  'cette ces mon ma mes ton ta tes son sa ses notre nos votre vos leur leurs il elle on nous vous ils elles je tu se lui eux tres bien ' +
+  'tout tous toute toutes fait faire etre avoir encore deja apres avant depuis comme mais donc car').split(' '));
+const fold = (v) => String(v || '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+const stem = (w) => (w.length > 3 ? w.replace(/[sx]$/, '').replace(/e+$/, '') : w);
+const keywords = (v) => [...new Set(fold(v).split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !STOP.has(w)).map(stem))];
+const SOLVED = `SELECT t.id, t.title, t.description, t.solution, t.assignee_id, t.status, t.done_at, t.updated_at, t.asset_id,
+  a.tag asset_tag, a.model asset_model FROM tasks t LEFT JOIN assets a ON a.id=t.asset_id WHERE t.solution<>''`;
+const solutionView = (t, score = 0) => ({
+  id: t.id, title: t.title, solution: t.solution, assignee_id: t.assignee_id, status: t.status, done_at: t.done_at,
+  asset: t.asset_id ? { id: t.asset_id, tag: t.asset_tag, model: t.asset_model } : null, score,
+});
+
+// Solutions proches d'une tâche : au moins deux mots de son titre en commun (un seul si le titre n'en a qu'un),
+// le même matériel comptant pour un mot. Trois au plus, les plus proches d'abord.
+function similarTo(t, rows = all(`${SOLVED} ORDER BY COALESCE(t.done_at, t.updated_at) DESC, t.id DESC`)) {
+  const key = keywords(t.title);
+  if (!key.length) return [];
+  const need = Math.min(2, key.length), found = [];
+  for (const r of rows) {
+    if (r.id === t.id) continue;
+    const mine = new Set(keywords(`${r.title} ${r.solution}`));
+    const n = key.filter((w) => mine.has(w)).length + (t.asset_id && r.asset_id === t.asset_id ? 1 : 0);
+    if (n >= need) found.push([n, r]);
+  }
+  found.sort((a, b) => b[0] - a[0]);
+  return found.slice(0, 3).map(([n, r]) => solutionView(r, n));
+}
+
+on('GET', '/api/solutions', ({ url }) => {
+  const rows = all(`${SOLVED} ORDER BY COALESCE(t.done_at, t.updated_at) DESC, t.id DESC`);
+  if (url.searchParams.has('similar')) return { solutions: similarTo(task(url.searchParams.get('similar')), rows) };
+  // Recherche : chaque mot cherché doit se trouver (début de mot) dans le titre, la solution, la description ou le matériel.
+  const q = keywords(url.searchParams.get('q'));
+  if (!q.length) return { solutions: rows.slice(0, 30).map((r) => solutionView(r)), total: rows.length };
+  const found = [];
+  for (const r of rows) {
+    const title = keywords(r.title), rest = keywords(`${r.solution} ${r.description} ${r.asset_tag || ''} ${r.asset_model || ''}`);
+    let score = 0;
+    const ok = q.every((w) => {
+      const inTitle = title.some((x) => x.startsWith(w));
+      if (!inTitle && !rest.some((x) => x.startsWith(w))) return false;
+      score += inTitle ? 2 : 1;
+      return true;
+    });
+    if (ok) found.push([score, r]);
+  }
+  found.sort((a, b) => b[0] - a[0]);
+  return { solutions: found.slice(0, 50).map(([n, r]) => solutionView(r, n)), total: rows.length };
+});
+
 // ---------- Parc informatique ----------
 // Postes, imprimantes, caisses, switchs, onduleurs… avec le lieu, le numéro de série et la fin de garantie.
 // Les tâches s'y rattachent : la fiche d'un matériel montre l'historique de ses pannes.
