@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'api.dart';
 
 import 'format.dart';
+import 'mentions.dart';
 import 'models.dart';
 import 'screens/solutions.dart';
 import 'screens/task_detail.dart';
@@ -63,6 +64,8 @@ Future<bool> run(BuildContext context, Future<dynamic> Function(dynamic api) fn,
   }
   if (!context.mounted) return err == null;
   final wip = st.lastResult is Map ? (st.lastResult as Map)['wip'] : null;
+  final named = st.lastResult is Map ? (st.lastResult as Map)['mentioned'] : null;
+  if (named is List && named.isNotEmpty) done = '${done ?? 'Message envoyé.'} ${mentionedText(named)}';
   if (err != null) {
     toast(context, err);
   } else if (wip is Map) {

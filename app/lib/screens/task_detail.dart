@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 
 import '../api.dart';
 import '../format.dart';
+import '../mentions.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -33,6 +34,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   double? _dragProgress;
   int _tab = 0;
   final _comment = TextEditingController(), _step = TextEditingController(), _solution = TextEditingController();
+  final _commentFocus = FocusNode();
   bool _sending = false, _uploading = false, _savingSolution = false;
   late final _store = Store.read(context);
 
@@ -48,6 +50,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   void dispose() {
     _store.changes.removeListener(_onChange);
     _comment.dispose();
+    _commentFocus.dispose();
     _step.dispose();
     _solution.dispose();
     super.dispose();
@@ -520,15 +523,32 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('${s.user(c.userId).name} · ${when(c.createdAt)}', style: small),
                   const SizedBox(height: 4),
-                  SelectableText(c.body),
+                  MentionText(c.body),
                 ]),
               ),
             ),
           ]),
         ),
+      MentionSuggestions(controller: _comment, focus: _commentFocus),
       Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-        Expanded(child: TextField(controller: _comment, minLines: 1, maxLines: 6, decoration: const InputDecoration(hintText: 'Écrire un message'))),
-        const SizedBox(width: 8),
+        Expanded(
+          child: TextField(
+            controller: _comment,
+            focusNode: _commentFocus,
+            minLines: 1,
+            maxLines: 6,
+            decoration: const InputDecoration(hintText: 'Écrire un message · @ pour prévenir quelqu’un'),
+          ),
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          tooltip: 'Mentionner quelqu’un',
+          onPressed: () {
+            insertAt(_comment);
+            _commentFocus.requestFocus();
+          },
+          icon: const Icon(Icons.alternate_email),
+        ),
         IconButton.filled(tooltip: 'Envoyer', onPressed: _sending ? null : _send, icon: const Icon(Icons.send)),
       ]),
     ]);

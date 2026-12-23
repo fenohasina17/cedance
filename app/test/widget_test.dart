@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
+import 'package:cadence/mentions.dart';
 import 'package:cadence/models.dart';
 import 'package:cadence/screens/point.dart';
 import 'package:cadence/screens/report.dart';
@@ -520,7 +521,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Discussion'));
     await tester.pumpAndSettle();
-    final field = find.widgetWithText(TextField, 'Écrire un message');
+    final field = find.widgetWithText(TextField, 'Écrire un message · @ pour prévenir quelqu’un');
 
     // Le serveur repère un mot de passe : on prévient, avec l'extrait masqué, et rien n'est écrit.
     await tester.enterText(field, 'Identifiant admin, mot de passe : Nas!2024');
@@ -998,6 +999,89 @@ void main() {
     await tester.pumpAndSettle();
     expect(Shell.tab.value, 2);
     expect(find.byType(PointScreen), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Mentions : @Prénom, nom complet, accents et adresses e-mail', () {
+    final users = [
+      for (final (id, name) in [(1, 'Hery Rabe'), (2, 'Hery Rakoto'), (3, 'Lova Andria'), (4, 'Éric Ny'), (5, 'Lovasoa')])
+        User.fromJson({'id': id, 'name': name, 'email': 'u$id@t.mg', 'role': 'member', 'active': 1}),
+    ];
+    List<List<int>> ids(String body) => [for (final m in mentionsIn(body, users)) m.users.map((u) => u.id).toList()];
+    expect(ids('@Lova tu peux regarder ?'), [[3]]);
+    expect(ids('Merci @lova, et @eric aussi.'), [[3], [4]]);
+    expect(ids('@Hery Rabe tu as la clé ?'), [[1]]);
+    expect(ids('@Hery qui est disponible ?'), [[1, 2]]);
+    expect(ids('(@Lovasoa)'), [[5]]);
+    expect(ids('Écrire à lova@demo.mg'), isEmpty);
+    expect(ids('@Lov @ Lova'), isEmpty);
+    // Les positions sont celles du texte d'origine, accents compris : c'est ce qui est mis en couleur.
+    const body = 'Vu avec @Éric Ny et @Hery Rabe.';
+    expect([for (final m in mentionsIn(body, users)) body.substring(m.start, m.end)], ['@Éric Ny', '@Hery Rabe']);
+    expect(mentionedText([{'name': 'Lova Andria'}]), 'Lova recevra une alerte.');
+    expect(mentionedText([{'name': 'Lova Andria'}, {'name': 'Rado Be'}, {'name': 'Éric Ny'}]), 'Lova, Rado et Éric recevront une alerte.');
+  });
+
+  testWidgets('Mentions : @ propose les membres, et le message les met en couleur', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final s = await _guichetState();
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method == 'POST' && r.url.path == '/api/tasks/7/comments') {
+        sent.add(r.body);
+        return {'ok': true, 'mentioned': [{'id': 2, 'name': 'Rado Be'}]};
+      }
+      return switch (r.url.path) {
+        '/api/tasks/7' => {
+            'task': task(7, 'Onduleur du local technique'),
+            'can': {'own': true, 'work': true, 'help': true},
+            'spent': 0,
+            'comments': [
+              {'id': 1, 'user_id': 2, 'body': 'La batterie gonfle, @Hery tu passes voir ?', 'created_at': DateTime.now().toUtc().toIso8601String()},
+            ],
+          },
+        _ => null,
+      };
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    openTask(tester.element(find.byType(Shell)), 7);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discussion 1'));
+    await tester.pumpAndSettle();
+
+    // La mention qui me vise ressort dans le message.
+    final text = tester.widget<SelectableText>(find.descendant(of: find.byType(MentionText), matching: find.byType(SelectableText)));
+    final spans = text.textSpan!.children!.cast<TextSpan>();
+    expect(spans.map((x) => x.text), ['La batterie gonfle, ', '@Hery', ' tu passes voir ?']);
+    expect(spans[1].style?.fontWeight, FontWeight.w700);
+    expect(spans[1].style?.backgroundColor, isNotNull, reason: 'elle me vise');
+
+    // Le bouton @ ouvre les suggestions : les autres membres, pas moi.
+    final field = find.widgetWithText(TextField, 'Écrire un message · @ pour prévenir quelqu’un');
+    final chips = find.descendant(of: find.byType(MentionSuggestions), matching: find.byType(ActionChip));
+    await tester.tap(find.byTooltip('Mentionner quelqu’un'));
+    await tester.pump();
+    expect(find.widgetWithText(ActionChip, 'Rado Be'), findsOneWidget);
+    expect(find.widgetWithText(ActionChip, 'Hery Ra'), findsNothing);
+
+    // Une adresse e-mail n'ouvre rien ; « @ra » propose Rado, et le choisir écrit « @Rado ».
+    await tester.enterText(field, 'Copie à rado@t');
+    await tester.pump();
+    expect(chips, findsNothing);
+    await tester.enterText(field, 'J’arrive, @ra');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(ActionChip, 'Rado Be'));
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, 'J’arrive, @Rado ');
+    expect(chips, findsNothing, reason: 'l’espace termine la mention');
+
+    await tester.tap(find.byTooltip('Envoyer'));
+    await tester.pumpAndSettle();
+    expect(sent, ['{"body":"J’arrive, @Rado "}']);
+    expect(find.text('Message envoyé. Rado recevra une alerte.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
