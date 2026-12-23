@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
 import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, startSmtp } from './supervision.js';
+import { findMentions } from './mentions.js';
 import { findSecrets, maskSecrets, secretPreview, secretFile, textLike, SECRET_LABELS } from './secrets.js';
 import { lastWorkday, officeOf, isOffice, officeLabel, onCallAt, onCallUntil, schedule, startFor, rotationBetween, swapRange, timeText } from './astreinte.js';
 
@@ -1094,9 +1095,15 @@ on('POST', '/api/tasks/(\\d+)/comments', ({ user, p, body }) => tx(() => {
   guardSecrets(body, ['body']);
   const msg = text(body.body, 'Message', 5000, true);
   run('INSERT INTO comments(task_id,user_id,body,created_at) VALUES(?,?,?,?)', t.id, user.id, msg, now());
+  // @Prénom : la personne mentionnée reçoit sa propre alerte, puis suit la discussion comme si elle y avait écrit.
+  const members = all('SELECT id, name FROM users WHERE active=1');
+  const named = findMentions(msg, members).filter((u) => u.id !== user.id);
+  const earlier = all('SELECT body FROM comments WHERE task_id=?', t.id).flatMap((c) => findMentions(c.body, members).map((u) => u.id));
   const people = all(`SELECT user_id id FROM comments WHERE task_id=? UNION SELECT to_id FROM help WHERE task_id=? AND status IN('open','accepted')`, t.id, t.id);
-  notify([t.assignee_id, t.creator_id, ...people.map((x) => x.id)], user, t.id, `${user.name} a écrit sur « ${t.title} »`, msg);
-  return { ok: true, task: t.id };
+  notify(named.map((u) => u.id), user, t.id, `${user.name} vous mentionne dans « ${t.title} »`, msg);
+  const told = new Set(named.map((u) => u.id));
+  notify([t.assignee_id, t.creator_id, ...people.map((x) => x.id), ...earlier].filter((id) => !told.has(id)), user, t.id, `${user.name} a écrit sur « ${t.title} »`, msg);
+  return { ok: true, task: t.id, mentioned: named.map((u) => ({ id: u.id, name: u.name })) };
 }));
 
 on('POST', '/api/tasks/(\\d+)/help', ({ user, p, body }) => tx(() => {

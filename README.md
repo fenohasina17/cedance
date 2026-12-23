@@ -111,6 +111,15 @@ Finir avant de commencer : une personne qui mène trois tâches à la fois les t
 - **En commençant une tâche de trop**, un message le dit tout de suite. Une tâche commence quand on la déplace sur « En cours », qu'on lance son chronomètre, qu'on coche une de ses étapes ou qu'on règle son avancement. Si le responsable confie une tâche en cours à quelqu'un, c'est la charge de la personne qui la reçoit qui compte.
 - **Réglage** : `LIMITE_EN_COURS` dans `server/.env` (3 par défaut, `0` pour ne pas avoir de limite).
 
+## Mentions @Prénom
+
+Dans la discussion d'une tâche, `@Lova` prévient Lova, même si elle ne suit pas encore la tâche.
+
+- **Pour mentionner** : tapez `@`, ou touchez le bouton @ à côté du champ (pratique sur téléphone), puis choisissez la personne dans les suggestions. Le prénom suffit. Si deux membres ont le même prénom, l'application écrit le nom complet (`@Hery Rabe`).
+- **La personne mentionnée** reçoit sa propre alerte, « Hery vous mentionne dans … », dans l'application, en notification push et par e-mail. Ensuite, elle suit la discussion comme si elle y avait écrit.
+- **Dans les messages**, les mentions sont en couleur, et celles qui vous visent ressortent davantage. Après l'envoi, l'application dit qui recevra une alerte.
+- Ni les majuscules ni les accents ne comptent (`@eric` vise Éric). Une adresse e-mail (`lova@exemple.mg`) n'est pas une mention, et un membre désactivé n'est pas prévenu.
+
 ## Point du matin
 
 Un point de 10 minutes chaque matin, debout devant le tableau : chacun dit ce qu'il a fait, ce qu'il fait aujourd'hui et ce qui le bloque. Équipe › Point du matin affiche le résumé à lire ensemble.

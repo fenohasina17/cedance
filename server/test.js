@@ -6,6 +6,7 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 import http from 'node:http'; import crypto from 'node:crypto';
 import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, priorityOf } from './supervision.js';
+import { findMentions } from './mentions.js';
 import { findSecrets, maskSecrets, secretPreview, secretFile } from './secrets.js';
 import { lastWorkday, officeOf, isOffice, officeLabel, shiftStart, startFor, onCallAt, onCallUntil, schedule, rotationBetween, swapRange, timeText } from './astreinte.js';
 import nodemailer from 'nodemailer';
@@ -1169,4 +1170,50 @@ test('point du matin : hier, aujourd’hui et ce qui bloque, pour chaque membre'
   // Un membre désactivé n'y est plus.
   await chef('PATCH', `/api/users/${hajaId}`, { active: false });
   assert.ok(!(await chef('GET', '/api/point')).j.members.some((m) => m.name === 'Haja'));
+});
+
+test('mentions : @Prénom, nom complet, accents et adresses e-mail', () => {
+  const users = [{ id: 1, name: 'Hery Rabe' }, { id: 2, name: 'Hery Rakoto' }, { id: 3, name: 'Lova Andria' }, { id: 4, name: 'Éric Ny' }, { id: 5, name: 'Lovasoa' }];
+  const ids = (body) => findMentions(body, users).map((u) => u.id);
+  assert.deepEqual(ids('@Lova tu peux regarder ?'), [3]);
+  assert.deepEqual(ids('Merci @lova, et @eric aussi.'), [3, 4], 'ni majuscules ni accents');
+  assert.deepEqual(ids('@Hery Rabe tu as la clé ?'), [1], 'le nom complet l’emporte');
+  assert.deepEqual(ids('@Hery qui est disponible ?'), [1, 2], 'un prénom partagé vise les deux');
+  assert.deepEqual(ids('(@Lovasoa)'), [5], '@Lovasoa ne vise pas Lova');
+  assert.deepEqual(ids('Écrire à lova@demo.mg'), [], 'une adresse e-mail n’est pas une mention');
+  assert.deepEqual(ids('@Lov @ Lova'), []);
+  assert.deepEqual(ids('@Lova puis encore @LOVA'), [3]);
+});
+
+test('mentions : la personne mentionnée est alertée, puis suit la discussion', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const nirina = await member(chef, 'Nirina Rabe', 'nirina@t.mg');
+  const mamy = await member(chef, 'Mamy Ravelo', 'mamy@t.mg');
+  const idOf = async (c) => (await c('GET', '/api/boot')).j.me.id;
+  const [nirinaId, mamyId] = [await idOf(nirina), await idOf(mamy)];
+  const t = (await chef('POST', '/api/tasks', { title: 'Onduleur du local technique' })).j.id;
+  const seen = async (c) => (await c('GET', '/api/boot')).j.notifs.filter((n) => n.task_id === t).map((n) => n.text);
+
+  // Nirina est mentionnée : elle reçoit sa propre alerte. Une adresse e-mail ne mentionne personne.
+  const r = await chef('POST', `/api/tasks/${t}/comments`, { body: 'La batterie gonfle. @nirina tu passes voir ? Copie à mamy@t.mg' });
+  assert.equal(r.s, 200);
+  assert.deepEqual(r.j.mentioned, [{ id: nirinaId, name: 'Nirina Rabe' }]);
+  assert.deepEqual(await seen(nirina), ['Chef vous mentionne dans « Onduleur du local technique »']);
+  assert.deepEqual(await seen(mamy), []);
+  await wait(() => mails.some((m) => /nirina@t\.mg/.test(m) && /La batterie gonfle/.test(m)));
+
+  // Elle suit ensuite la discussion ; celui qu'on mentionne alors ne reçoit qu'une alerte, pas deux.
+  await mamy('POST', `/api/tasks/${t}/comments`, { body: 'Je regarde le modèle.' });
+  assert.equal((await seen(nirina))[0], 'Mamy Ravelo a écrit sur « Onduleur du local technique »');
+  await chef('POST', `/api/tasks/${t}/comments`, { body: 'Merci @Mamy Ravelo !' });
+  assert.deepEqual(await seen(mamy), ['Chef vous mentionne dans « Onduleur du local technique »']);
+  assert.equal((await seen(nirina))[0], 'Chef a écrit sur « Onduleur du local technique »');
+
+  // Se mentionner soi-même ou mentionner un membre désactivé n'alerte personne.
+  assert.deepEqual((await chef('POST', `/api/tasks/${t}/comments`, { body: 'Note pour @Chef' })).j.mentioned, []);
+  await chef('PATCH', `/api/users/${mamyId}`, { active: false });
+  assert.deepEqual((await chef('POST', `/api/tasks/${t}/comments`, { body: '@Mamy tu as fini ?' })).j.mentioned, []);
+  // Les cinq messages sont aussi partis par e-mail à Nirina, qui suit la discussion.
+  await wait(() => mails.filter((m) => /nirina@t\.mg/.test(m)).length === 5);
 });
