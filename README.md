@@ -72,6 +72,8 @@ cd app && flutter test
 cd server && npm test
 ```
 
+Ces tests tournent aussi automatiquement sur GitHub (Actions, workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml)) à chaque pull request vers `main` et après chaque fusion : `npm test` pour le serveur, puis `flutter analyze` et `flutter test` pour l'application.
+
 ## À savoir
 
 - **Temps réel** : sur mobile et bureau, l'application reçoit les changements tout de suite (flux `/api/events`). Sur le web, elle se met à jour toutes les 15 secondes.
