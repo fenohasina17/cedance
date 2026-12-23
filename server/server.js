@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
 import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, startSmtp } from './supervision.js';
+import { findSecrets, maskSecrets, secretPreview, secretFile, textLike, SECRET_LABELS } from './secrets.js';
 import { officeOf, isOffice, officeLabel, onCallAt, onCallUntil, schedule, startFor, rotationBetween, swapRange, timeText } from './astreinte.js';
 
 const env = process.env;
@@ -160,7 +161,7 @@ function tx(fn) {
 const now = () => new Date().toISOString();
 const pad = (n) => String(n).padStart(2, '0');
 const today = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-class Err extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+class Err extends Error { constructor(code, msg, extra) { super(msg); this.code = code; this.extra = extra; } }
 const deny = (msg = "Vous n'avez pas le droit de faire cette action.") => { throw new Err(403, msg); };
 const STATUS = { todo: 'À faire', doing: 'En cours', blocked: 'Bloquée', done: 'Terminée' };
 const PRIO = { 1: 'Basse', 2: 'Normale', 3: 'Haute', 4: 'Urgente' };
@@ -269,6 +270,32 @@ function notify(ids, actor, taskId, message, extra = '') {
   }
 }
 const log = (taskId, user, t) => run('INSERT INTO history(task_id,user_id,text,created_at) VALUES(?,?,?,?)', taskId, user?.id ?? null, t, now());
+
+// ---------- Garde-fou : pas de mot de passe dans les tâches ----------
+// Toute l'équipe lit une tâche et son historique garde tout. Un texte qui semble contenir un mot de passe,
+// une clé ou un jeton est donc refusé (422) tant que son auteur n'a pas choisi : le masquer (secrets: 'mask')
+// ou l'envoyer quand même (secrets: 'keep'). L'application le lui propose.
+const SECRET_TEXT = 'Ce texte semble contenir un mot de passe. Toute l’équipe peut lire la tâche et son historique : '
+  + 'rangez-le dans le gestionnaire de mots de passe de l’équipe, ou masquez-le (••••••).';
+const kindsOf = (hits) => [...new Set(hits.map((h) => SECRET_LABELS[h.kind]))];
+function guardSecrets(body, fields) {
+  const found = fields.filter((f) => typeof body[f] === 'string').map((f) => [f, findSecrets(body[f])]).filter(([, h]) => h.length);
+  if (!found.length || body.secrets === 'keep') return false;
+  if (body.secrets === 'mask') {
+    for (const [f, h] of found) body[f] = maskSecrets(body[f], h);
+    return true;
+  }
+  throw new Err(422, SECRET_TEXT, { secret: { kinds: kindsOf(found.flatMap(([, h]) => h)), preview: secretPreview(body[found[0][0]], found[0][1]), maskable: true } });
+}
+// Le guichet : un demandeur ne doit jamais donner son mot de passe. On le masque sans rien lui demander.
+function maskFields(body, fields) {
+  let masked = false;
+  for (const f of fields) {
+    const h = typeof body[f] === 'string' ? findSecrets(body[f]) : [];
+    if (h.length) { body[f] = maskSecrets(body[f], h); masked = true; }
+  }
+  return masked;
+}
 
 // ---------- Droits ----------
 const isAdmin = (u) => u.role === 'admin';
@@ -785,6 +812,7 @@ on('POST', '/api/guichet/demandes', ({ req, body }) => {
   // Champ invisible rempli : un robot. On fait comme si de rien n'était.
   if (body.site_web) return { id: 0, token: crypto.randomBytes(24).toString('base64url') };
   limit(`g:${clientIp(req)}`, 30, 3600e3);
+  const masked = maskFields(body, ['title', 'details']);
   const name = text(body.name, 'Votre nom', 80, true), mail = email(body.email);
   if (G.domains.length && !G.domains.some((d) => mail.endsWith(`@${d}`))) {
     throw new Err(400, `Utilisez votre adresse e-mail professionnelle (${G.domains.map((d) => `@${d}`).join(', ')}).`);
@@ -807,7 +835,7 @@ on('POST', '/api/guichet/demandes', ({ req, body }) => {
     + 'Un technicien va la prendre en charge. Vous verrez qui s’en occupe et l’heure prévue sur la page de suivi :\n'
     + `${guestLink(mail)}`);
   broadcast();
-  return { id: r.id, token };
+  return { id: r.id, token, masked };
 }, { open: true });
 
 on('POST', '/api/guichet/fichiers', async ({ req, url }) => {
@@ -947,6 +975,7 @@ on('PATCH', '/api/requests/(\\d+)', ({ user, p, body }) => {
 });
 
 on('POST', '/api/tasks', ({ user, body }) => tx(() => {
+  guardSecrets(body, ['title', 'description']);
   const a = assigneeFor(user, body.assignee_id);
   const title = text(body.title, 'Titre', 200, true), desc = text(body.description, 'Description', 10000);
   const prio = int(body.priority ?? 2, 'Priorité', 1, 4), min = int(body.minutes ?? 0, 'Durée', 0, 600000);
@@ -974,6 +1003,7 @@ on('POST', '/api/tasks', ({ user, body }) => tx(() => {
 on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
   const t = task(p[0]);
   if (!works(user, t)) deny('Seuls la personne assignée, ses aides et le responsable peuvent modifier cette tâche.');
+  guardSecrets(body, ['title', 'description', 'solution']);
   const n = { ...t };
   if (['title', 'description', 'project_id', 'priority', 'minutes', 'due', 'assignee_id'].some((k) => k in body)) {
     if (!owns(user, t)) deny('Seul le créateur de la tâche ou le responsable peut changer ces informations.');
@@ -1037,7 +1067,9 @@ on('DELETE', '/api/tasks/(\\d+)', ({ user, p }) => {
 });
 
 on('POST', '/api/tasks/(\\d+)/comments', ({ user, p, body }) => tx(() => {
-  const t = task(p[0]), msg = text(body.body, 'Message', 5000, true);
+  const t = task(p[0]);
+  guardSecrets(body, ['body']);
+  const msg = text(body.body, 'Message', 5000, true);
   run('INSERT INTO comments(task_id,user_id,body,created_at) VALUES(?,?,?,?)', t.id, user.id, msg, now());
   const people = all(`SELECT user_id id FROM comments WHERE task_id=? UNION SELECT to_id FROM help WHERE task_id=? AND status IN('open','accepted')`, t.id, t.id);
   notify([t.assignee_id, t.creator_id, ...people.map((x) => x.id)], user, t.id, `${user.name} a écrit sur « ${t.title} »`, msg);
@@ -1047,6 +1079,7 @@ on('POST', '/api/tasks/(\\d+)/comments', ({ user, p, body }) => tx(() => {
 on('POST', '/api/tasks/(\\d+)/help', ({ user, p, body }) => tx(() => {
   const t = task(p[0]);
   if (!isAdmin(user) && t.assignee_id !== user.id) deny('Seule la personne assignée peut demander de l’aide sur cette tâche.');
+  guardSecrets(body, ['message']);
   const msg = text(body.message, 'Votre difficulté', 2000, true);
   const to = [...new Set(Array.isArray(body.to) ? body.to.map(Number) : [])].filter((i) => i !== user.id);
   if (!to.length) throw new Err(400, 'Choisissez au moins un membre à qui demander de l’aide.');
@@ -1088,6 +1121,13 @@ on('POST', '/api/tasks/(\\d+)/files', async ({ user, p, req, url }) => {
   try {
     await pipeline(req, cap, fs.createWriteStream(dest));
     if (!size) throw new Err(400, 'Ce fichier est vide.');
+    // Base de mots de passe, clé privée, ou fichier texte qui en contient : on prévient avant de le joindre.
+    const found = url.searchParams.get('secrets') === 'keep' ? null
+      : secretFile(name, textLike(name) && size <= 1048576 ? fs.readFileSync(dest) : null);
+    if (found) {
+      throw new Err(422, `Ce fichier semble contenir ${SECRET_LABELS[found.kind]}. Toute l’équipe peut le télécharger : `
+        + 'rangez plutôt les mots de passe dans le gestionnaire de l’équipe.', { secret: { kinds: [SECRET_LABELS[found.kind]], preview: found.preview, maskable: false } });
+    }
     run('INSERT INTO files VALUES(?,?,?,?,?,?)', id, t.id, user.id, name, size, now());
   } catch (e) { fs.rmSync(dest, { force: true }); throw e; }
   log(t.id, user, `a ajouté le fichier ${name}`);
@@ -1356,6 +1396,8 @@ function receive(src, a) {
 }
 function receiveAll(src, list) {
   const out = tx(() => {
+    // Un e-mail de sauvegarde peut citer une chaîne de connexion : on masque, personne n'est là pour choisir.
+    for (const a of list) maskFields(a, ['title', 'message']);
     const r = list.map((a) => receive(src, a));
     if (r.length) seen(src, r.map((x) => x.text).join(' · '));
     return r;
@@ -1483,11 +1525,13 @@ on('GET', '/api/assets/(\\d+)', ({ p }) => {
   };
 });
 on('POST', '/api/assets', ({ body }) => {
+  guardSecrets(body, ['notes']);
   const f = assetFields(body);
   tagFree(f.tag);
   return { ok: true, id: assetSave(f) };
 });
 on('PATCH', '/api/assets/(\\d+)', ({ p, body }) => {
+  guardSecrets(body, ['notes']);
   const a = asset(p[0]), f = assetFields({ ...a, ...body });
   tagFree(f.tag, a.id);
   assetSave(f, a.id, a);
@@ -1797,7 +1841,7 @@ const server = http.createServer(async (req, res) => {
     // Corps non lu (fichier refusé) : on ferme la connexion après la réponse.
     if (!req.complete) res.setHeader('Connection', 'close');
     res.writeHead(e instanceof Err ? e.code : 500, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ error: e instanceof Err ? e.message : 'Erreur du serveur. Réessayez.' }));
+    res.end(JSON.stringify({ error: e instanceof Err ? e.message : 'Erreur du serveur. Réessayez.', ...(e instanceof Err ? e.extra : null) }));
   }
 });
 

@@ -6,6 +6,7 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 import http from 'node:http'; import crypto from 'node:crypto';
 import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, priorityOf } from './supervision.js';
+import { findSecrets, maskSecrets, secretPreview, secretFile } from './secrets.js';
 import { officeOf, isOffice, officeLabel, shiftStart, startFor, onCallAt, onCallUntil, schedule, rotationBetween, swapRange, timeText } from './astreinte.js';
 import nodemailer from 'nodemailer';
 
@@ -954,4 +955,119 @@ test('astreinte : hors des heures de bureau, seule la personne de garde est rév
   await settle();
   assert.equal(pushed('tel-garde2').at(-1), 'Alerte Sondes nuit : Borne Wi-Fi ne répond plus');
   for (const src of [kuma, json, bak, mailSrc]) await chef('DELETE', `/api/supervision/${src.id}`);
+});
+
+test('mots de passe : ce qui en est un, et ce qui n’en est pas', () => {
+  const masked = (t) => maskSecrets(t);
+  // Un libellé suivi d'une valeur qui a l'air d'un secret.
+  assert.equal(masked('Le mot de passe est Soleil2024!'), 'Le mot de passe est ••••••');
+  assert.equal(masked('identifiant : admin / mot de passe : admin'), 'identifiant : admin / mot de passe : ••••••');
+  assert.equal(masked('Mot de passe du compte admin de la box : X7#kq!9z'), 'Mot de passe du compte admin de la box : ••••••');
+  assert.equal(masked('Le mot de passe de Rado est Rado2024 et il faut le changer'), 'Le mot de passe de Rado est •••••• et il faut le changer');
+  assert.equal(masked('mot de passe « Rado 2024 »'), 'mot de passe « •••••• »');
+  assert.equal(masked('le mdp c’est MonChatGris'), 'le mdp c’est ••••••');
+  assert.equal(masked('Wi-Fi MAGASIN-2, clé wifi : Mag2-Wifi-2024'), 'Wi-Fi MAGASIN-2, clé wifi : ••••••');
+  assert.equal(masked('Digicode = 7390'), 'Digicode = ••••••');
+  assert.equal(masked('password="correct horse battery staple"'), 'password="••••••"');
+  // Formats connus, sans libellé.
+  assert.equal(masked('Connexion : smb://admin:P4ssw0rd@nas01/partage'), 'Connexion : smb://admin:••••••@nas01/partage');
+  assert.equal(masked('mysql -u root -pS3cr3t erp'), 'mysql -u root -p•••••• erp');
+  assert.equal(masked('clé AWS AKIAIOSFODNN7EXAMPLE dans le script'), 'clé AWS •••••• dans le script');
+  assert.equal(masked('Authorization: Bearer abcdef0123456789abcdef'), 'Authorization: Bearer ••••••');
+  assert.equal(masked('-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----\nfin'), '••••••\nfin');
+  assert.deepEqual(findSecrets('api_key = 9f8e7d6c5b4a3210fedcba').map((h) => h.kind), ['key']);
+  // On parle du mot de passe, sans le donner : rien à signaler.
+  for (const t of ['Le mot de passe est expiré, il faut le réinitialiser.', 'Mot de passe oublié : demande de réinitialisation',
+    'Le mot de passe a été changé le 12/03/2025', 'Mot de passe : ****** (voir le coffre, entrée Box magasin 2)',
+    'mot de passe : voir le gestionnaire', 'mot de passe : <à demander à Hery>', 'mot de passe = 8 caractères minimum',
+    'Changer le mot de passe Wi-Fi des invités', 'Le mot de passe est dans le coffre', 'mot de passe: Windows', 'Le token est expiré',
+    'Pass : 3', 'pass: ok', 'Imprimante HP, numéro de série 5CG1234XYZ, garantie 2027', 'Le code d’accès est affiché sur la porte']) {
+    assert.deepEqual(findSecrets(t), [], t);
+  }
+  // L'extrait montré à l'auteur : masqué, sur une ligne, autour du secret.
+  assert.equal(secretPreview(`Bonjour,\nvoici les accès pour le NAS du magasin 2. Identifiant : admin, mot de passe : Nas!2024 — merci de le changer ensuite.`),
+    '…2. Identifiant : admin, mot de passe : •••••• — merci de le changer ensuite.');
+  // Fichiers : d'après le nom, ou le contenu d'un fichier texte.
+  assert.equal(secretFile('Coffre.kdbx')?.kind, 'vault');
+  assert.equal(secretFile('id_ed25519')?.kind, 'private');
+  assert.equal(secretFile('id_ed25519.pub'), null);
+  assert.equal(secretFile('Liste des mots de passe.xlsx')?.kind, 'list');
+  assert.equal(secretFile('Procédure mot de passe.pdf'), null);
+  assert.deepEqual(secretFile('notes.txt', Buffer.from('routeur : admin / mot de passe = Router#1')), { kind: 'password', preview: 'routeur : admin / mot de passe = ••••••', count: 1 });
+  assert.equal(secretFile('notes.txt', Buffer.from('Redémarrer le routeur.')), null);
+});
+
+test('mots de passe : avertir avant d’écrire, masquer ou garder, et le guichet masque toujours', async () => {
+  const chef = client(), guest = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const zo = await member(chef, 'Zo', 'zo@t.mg');
+  const zoId = (await zo('GET', '/api/boot')).j.me.id;
+  const t = (await zo('POST', '/api/tasks', { title: 'Accès au NAS du magasin 2' })).j.id;
+  const comments = async () => (await chef('GET', `/api/tasks/${t}`)).j.comments.map((c) => c.body);
+  const notifs = async () => (await zo('GET', '/api/boot')).j.notifs.length;
+
+  // Un message qui contient un mot de passe : refusé tant que l'auteur n'a pas choisi, rien n'est écrit ni envoyé.
+  const before = await notifs();
+  let r = await chef('POST', `/api/tasks/${t}/comments`, { body: 'Identifiant admin, mot de passe : Nas!2024' });
+  assert.equal(r.s, 422);
+  assert.match(r.j.error, /semble contenir un mot de passe/);
+  assert.deepEqual(r.j.secret, { kinds: ['un mot de passe'], preview: 'Identifiant admin, mot de passe : ••••••', maskable: true });
+  assert.deepEqual(await comments(), []);
+  assert.equal(await notifs(), before);
+  // « Masquer et envoyer » : le secret ne va nulle part, ni dans la tâche, ni dans l'e-mail.
+  const sent = mails.length;
+  assert.equal((await chef('POST', `/api/tasks/${t}/comments`, { body: 'Identifiant admin, mot de passe : Nas!2024', secrets: 'mask' })).s, 200);
+  assert.deepEqual(await comments(), ['Identifiant admin, mot de passe : ••••••']);
+  await wait(() => mails.length > sent);
+  assert.ok(!mails.slice(sent).some((m) => m.includes('Nas!2024')));
+  // « Envoyer quand même » : c'est le choix de l'auteur.
+  assert.equal((await chef('POST', `/api/tasks/${t}/comments`, { body: 'code wifi : Mag2-Wifi', secrets: 'keep' })).s, 200);
+  assert.equal((await comments()).at(-1), 'code wifi : Mag2-Wifi');
+  // Un message qui en parle sans le donner passe sans rien demander.
+  assert.equal((await chef('POST', `/api/tasks/${t}/comments`, { body: 'Le mot de passe est dans le coffre, entrée « NAS magasin 2 ».' })).s, 200);
+
+  // Titre, description, solution, demande d'aide, notes du parc : même garde-fou.
+  r = await zo('POST', '/api/tasks', { title: 'Box 4G', description: 'clé wifi : Box4G-2024' });
+  assert.deepEqual([r.s, r.j.secret?.kinds], [422, ['une clé Wi-Fi']]);
+  const box = (await zo('POST', '/api/tasks', { title: 'Box 4G', description: 'clé wifi : Box4G-2024', secrets: 'mask' })).j.id;
+  assert.equal((await zo('GET', `/api/tasks/${box}`)).j.task.description, 'clé wifi : ••••••');
+  assert.equal((await zo('PATCH', `/api/tasks/${box}`, { solution: 'Réinitialiser, puis mdp = Box4G-2025' })).s, 422);
+  assert.equal((await zo('PATCH', `/api/tasks/${box}`, { solution: 'Réinitialiser, puis mdp = Box4G-2025', secrets: 'mask' })).s, 200);
+  assert.equal((await zo('GET', `/api/tasks/${box}`)).j.task.solution, 'Réinitialiser, puis mdp = ••••••');
+  assert.equal((await zo('PATCH', `/api/tasks/${box}`, { progress: 50 })).s, 200, 'une modification sans texte passe');
+  assert.equal((await zo('POST', `/api/tasks/${box}/help`, { message: 'Je me connecte avec root / pass: Tr0ub4dor', to: [(await chef('GET', '/api/boot')).j.me.id] })).s, 422);
+  assert.equal((await chef('POST', '/api/assets', { tag: 'NAS-2', kind: 'serveur', notes: 'admin / mot de passe : Nas!2024' })).s, 422);
+  const nas = (await chef('POST', '/api/assets', { tag: 'NAS-2', kind: 'serveur', notes: 'admin / mot de passe : Nas!2024', secrets: 'mask' })).j.id;
+  assert.equal((await chef('GET', `/api/assets/${nas}`)).j.asset.notes, 'admin / mot de passe : ••••••');
+  await chef('DELETE', `/api/assets/${nas}`);
+
+  // Fichiers : une base de mots de passe, ou un fichier texte qui en contient, demande confirmation ; le reste passe.
+  const up = (name, body, q = '') => zo('POST', `/api/tasks/${t}/files?name=${encodeURIComponent(name)}${q}`, body, true);
+  const stored = () => fs.readdirSync(path.join(dir, 'uploads')).length, kept = stored();
+  r = await up('acces magasin.txt', Buffer.from('NAS : admin\nmot de passe = Nas!2024\n'));
+  assert.equal(r.s, 422);
+  assert.match(r.j.error, /^Ce fichier semble contenir un mot de passe\./);
+  assert.deepEqual(r.j.secret, { kinds: ['un mot de passe'], preview: 'NAS : admin mot de passe = ••••••', maskable: false });
+  assert.equal((await up('Coffre équipe.kdbx', Buffer.from([3, 217, 162, 154]))).j.secret.kinds[0], 'une base de mots de passe');
+  assert.equal(stored(), kept, 'un fichier refusé n’est pas gardé');
+  assert.equal((await up('procédure.txt', Buffer.from('Redémarrer le NAS puis vérifier les partages.'))).s, 200);
+  assert.equal((await up('Coffre équipe.kdbx', Buffer.from([3, 217, 162, 154]), '&secrets=keep')).s, 200);
+  assert.deepEqual((await chef('GET', `/api/tasks/${t}`)).j.files.map((f) => f.name).sort(), ['Coffre équipe.kdbx', 'procédure.txt']);
+
+  // Le guichet : on ne demande rien au demandeur, on masque, et on lui dit qu'on n'en a pas besoin.
+  r = await guest('POST', '/api/guichet/demandes', { name: 'Alice Rabe', email: 'alice@t.mg', place: 'Caisse', category: 'compte', title: 'Session bloquée',
+    details: 'Mon identifiant est arabe, mon mot de passe : Alice2024! et ça ne marche plus', urgency: 2 });
+  assert.deepEqual([r.s, r.j.masked], [200, true]);
+  const g = (await guest('POST', '/api/guichet/suivi', { tokens: [r.j.token] })).j.demandes[0];
+  assert.equal(g.details, 'Mon identifiant est arabe, mon mot de passe : •••••• et ça ne marche plus');
+  r = await guest('POST', '/api/guichet/demandes', { name: 'Alice Rabe', email: 'alice@t.mg', place: 'Caisse', category: 'compte', title: 'Mot de passe oublié', urgency: 2 });
+  assert.deepEqual([r.s, r.j.masked], [200, false]);
+
+  // Une alerte de supervision qui cite une chaîne de connexion : masquée d'office.
+  const src = (await chef('POST', '/api/supervision', { name: 'Scripts', kind: 'json', assignee_id: zoId })).j.source;
+  const x = await fetch(src.url.replace(/^https?:\/\/[^/]+/, base), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'dump', title: 'Échec du dump ERP', message: 'mysqldump -u backup -pB4ckup! erp : Access denied' }) });
+  const task = (await x.json()).tasks[0];
+  assert.match((await chef('GET', `/api/tasks/${task}`)).j.task.description, /^mysqldump -u backup -p•••••• erp : Access denied\n/);
+  await chef('DELETE', `/api/supervision/${src.id}`);
 });

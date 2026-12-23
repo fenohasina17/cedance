@@ -264,7 +264,9 @@ function setupForm() {
       f.querySelectorAll('[aria-invalid]').forEach((x) => x.setAttribute('aria-invalid', 'false'));
       highlight = r.id;
       location.hash = '#suivi';
-      toast(failed ? `Demande envoyée, mais ${plural(failed, 'fichier n’a', 'fichiers n’ont')} pas pu être joint(s).` : 'Demande envoyée ✓ Voici son suivi.');
+      toast(failed ? `Demande envoyée, mais ${plural(failed, 'fichier n’a', 'fichiers n’ont')} pas pu être joint(s).`
+        : r.masked ? 'Demande envoyée ✓ Nous avons masqué ce qui ressemblait à un mot de passe : nous ne vous le demanderons jamais.'
+          : 'Demande envoyée ✓ Voici son suivi.');
     } catch (x) {
       err.textContent = x.message;
       err.hidden = false;
