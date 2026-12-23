@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'astreinte.dart';
 import 'forms.dart';
 import 'parc.dart';
 import 'report.dart';
@@ -56,6 +57,15 @@ class TeamView extends StatelessWidget {
                   subtitle: const Text('Comment l’équipe a déjà réglé chaque panne : licences, imprimantes, réseau…'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SolutionsScreen())),
+                ),
+              ),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.nightlight_outlined),
+                  title: const Text('Astreinte', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text(onCallSummary(context)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AstreinteScreen())),
                 ),
               ),
               if (s.isAdmin)

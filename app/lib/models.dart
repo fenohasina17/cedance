@@ -222,6 +222,9 @@ class Boot {
           for (final a in j['alerts'] as List? ?? const [])
             if (a is Map) _i(a['task']): _b(a['resolved'])
         },
+        oncall = j['oncall'] is Map
+            ? OnCall.fromJson(Map<String, dynamic>.from(j['oncall'] as Map))
+            : null,
         unread = _i(j['unread']);
   final User me;
   final bool mail, push;
@@ -253,6 +256,74 @@ class Boot {
 
   /// Tâches nées d'une alerte de la supervision : vrai si l'alerte s'est rétablie depuis.
   final Map<int, bool> alertTasks;
+
+  /// La personne de garde maintenant, s'il y a une astreinte.
+  final OnCall? oncall;
+}
+
+/// Astreinte : la personne de garde maintenant, jusqu'à quand, et si c'est l'heure du bureau.
+class OnCall {
+  OnCall.fromJson(Map<String, dynamic> j)
+      : userId = _i(j['user_id']),
+        until = _sn(j['until']),
+        swap = j['swap'] != null,
+        office = _b(j['office']);
+  final int userId;
+  final String? until;
+
+  /// Vrai pendant un remplacement.
+  final bool swap;
+  final bool office;
+}
+
+/// Une semaine du tour de garde, avec les remplacements qui la touchent.
+class Garde {
+  Garde.fromJson(Map<String, dynamic> j)
+      : from = _s(j['from']),
+        to = _s(j['to']),
+        userId = _i(j['user_id']),
+        swaps = [for (final x in j['swaps'] as List? ?? const []) _i(x)];
+  final String from, to;
+  final int userId;
+  final List<int> swaps;
+}
+
+/// Un remplacement : du premier au dernier jour compris, de relève en relève.
+class Remplacement {
+  Remplacement.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        userId = _i(j['user_id']),
+        fromDay = _s(j['from_day']),
+        toDay = _s(j['to_day']);
+  final int id, userId;
+  final String fromDay, toDay;
+}
+
+/// L'astreinte : heures de bureau, tour, personne de garde, prochaines semaines et remplacements.
+class Astreinte {
+  Astreinte.fromJson(Map<String, dynamic> j)
+      : officeLabel = _s((j['office'] as Map?)?['label']),
+        officeNow = _b((j['office'] as Map?)?['now']),
+        users = [
+          for (final x in (j['config'] as Map?)?['users'] as List? ?? const [])
+            _i(x)
+        ],
+        day = _i((j['config'] as Map?)?['day'] ?? 1),
+        time = _s((j['config'] as Map?)?['time'] ?? '08:00'),
+        now = j['now'] is Map
+            ? OnCall.fromJson(Map<String, dynamic>.from(j['now'] as Map))
+            : null,
+        weeks = _list(j['weeks'], Garde.fromJson),
+        swaps = _list(j['swaps'], Remplacement.fromJson);
+  final String officeLabel, time;
+  final bool officeNow;
+  final List<int> users;
+
+  /// Jour de la relève : 0 = dimanche … 6 = samedi.
+  final int day;
+  final OnCall? now;
+  final List<Garde> weeks;
+  final List<Remplacement> swaps;
 }
 
 /// Délais d'une priorité, déjà mis en forme (« 1 h », « 1 j »).
@@ -311,12 +382,16 @@ class AlertSource {
         url = _s(j['url']),
         email = _s(j['email']),
         open = _i(j['open']),
-        total = _i(j['total']);
+        total = _i(j['total']),
+        oncall = j['oncall'] != false;
   final int id, open, total;
   final int? assigneeId;
   final String name, kind, lastText, url, email;
   final String? lastAt;
   final bool active;
+
+  /// Hors des heures de bureau, ses alertes urgentes vont à la personne d'astreinte.
+  final bool oncall;
   bool get byMail => kind == 'email';
   String get address => byMail ? email : url;
 }

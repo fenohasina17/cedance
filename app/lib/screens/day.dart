@@ -6,6 +6,7 @@ import '../models.dart';
 import '../quick_add.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'astreinte.dart';
 import 'forms.dart';
 
 class DayView extends StatefulWidget {
@@ -63,6 +64,8 @@ class _DayViewState extends State<DayView> {
 
     final children = <Widget>[
       header,
+      // La personne de garde le voit d'abord.
+      if (b.oncall case final c? when c.userId == s.me.id) ...[const SizedBox(height: 12), OnCallBanner(c)],
       const SizedBox(height: 16),
       const QuickAddField(),
       const SizedBox(height: 12),

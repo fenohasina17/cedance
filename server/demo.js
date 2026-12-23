@@ -69,6 +69,10 @@ for (const [who, body, solution] of [
   const id = await t(who, body);
   await call(team[who] || chef, 'PATCH', `/api/tasks/${id}`, { status: 'done', solution });
 }
+// Astreinte : une semaine chacun, relève le lundi à 8 h ; Hery remplace Lova deux jours la semaine prochaine.
+const tour = await call(chef, 'PATCH', '/api/astreinte', { users: [ids.Rado, ids.Lova, ids.Hery], day: 1, time: '08:00', current: ids.Rado });
+const lova = new Date(tour.weeks[1].from), dayOf = (n) => new Date(lova.getTime() + n * 864e5).toLocaleDateString('sv-SE');
+await call(chef, 'POST', '/api/astreinte/remplacements', { user_id: ids.Hery, from: dayOf(2), to: dayOf(3) });
 // Supervision : une sonde Uptime Kuma signale une panne, ce qui crée une tâche urgente pour Rado.
 const { source } = await call(chef, 'POST', '/api/supervision', { name: 'Sondes des magasins', kind: 'kuma', assignee_id: ids.Rado });
 await fetch(source.url.replace(/^https?:\/\/[^/]+/, base), { method: 'POST', headers: { 'Content-Type': 'application/json' },

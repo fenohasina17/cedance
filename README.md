@@ -249,6 +249,7 @@ Une alerte d'un outil de supervision, ou un e-mail d'échec de sauvegarde, crée
 - **La même alerte qui revient** pendant que la tâche est ouverte ne crée pas de deuxième tâche. L'historique compte les répétitions.
 - **Rétabli** : quand l'outil annonce que c'est rétabli, la personne est prévenue et le badge devient « Rétabli ». La tâche reste à terminer : c'est le moment de noter la cause dans la base de connaissances. Si l'alerte revient avant, elle reprend la même tâche.
 - **Après la tâche terminée**, une nouvelle panne ouvre une nouvelle tâche.
+- **La nuit et le week-end**, avec une astreinte, une alerte urgente va à la personne de garde (voir [Astreinte](#astreinte)).
 - **Garde-fou** : 20 nouvelles tâches par heure et par source au plus. Au-delà, l'alerte est notée sur la source, sans tâche.
 - **Messages d'essai** : le bouton « Tester » des outils ne crée rien. La source affiche « Message de test reçu ».
 - **Sécurité** : l'adresse sert de mot de passe. « Changer l'adresse » en crée une nouvelle et l'ancienne cesse de marcher. « Mettre en pause » refuse les alertes sans supprimer la source.
@@ -287,6 +288,29 @@ Une alerte d'un outil de supervision, ou un e-mail d'échec de sauvegarde, crée
     - « réussi », « success » ou « OK » marque comme rétablie l'alerte de la même sauvegarde (même sujet, sans les mots d'état ni les dates) ;
     - un e-mail qui ne dit rien de tout ça crée une tâche urgente, par prudence.
   - Ce port ne doit être joignable que depuis le réseau interne.
+
+## Astreinte
+
+Hors des heures de bureau, seule la personne de garde est dérangée, et seulement pour l'urgent. Le reste attend le matin, dans la cloche.
+
+- **Où** : Équipe › Astreinte. Toute l'équipe voit qui est de garde et les semaines à venir. Le responsable organise le tour et les remplacements. La personne de garde le voit aussi en haut de « Ma journée ».
+- **Le tour** : une semaine chacun, dans l'ordre choisi. La relève a lieu au jour et à l'heure choisis, par défaut le lundi à 8 h. À chaque relève, la nouvelle personne de garde reçoit une notification.
+- **Remplacements** : pour un congé ou un échange, une autre personne prend la garde du premier au dernier jour choisis, de la relève du premier jour à celle du lendemain du dernier. Le remplaçant et la personne remplacée sont prévenus. Toucher une semaine du tour propose de la faire remplacer en entier.
+- **Hors des heures de bureau**, quand quelqu'un est de garde :
+  - une alerte **urgente** de la supervision crée sa tâche pour la personne de garde, qui reçoit push et e-mail (« Astreinte — … »). La description et l'historique le notent ;
+  - si l'alerte revient ou se rétablit, la personne de garde est prévenue aussi ;
+  - une demande du guichet « Plusieurs personnes bloquées » réveille la personne de garde ;
+  - tout le reste (alertes moins graves, demandes ordinaires, rétablissements des autres tâches) arrive dans la cloche, sans push ni e-mail ;
+  - une source dont les alertes peuvent attendre, souvent les sauvegardes, se règle dans Supervision : décochez « confier les alertes urgentes à la personne d'astreinte ». Sa tâche va alors à la personne choisie, sans réveiller personne. C'est le réglage par défaut des sources par e-mail.
+- **Heures de bureau** : par défaut celles du guichet, de la première arrivée au dernier départ. La pause de midi compte comme heure de bureau.
+- **Sans tour ni remplacement**, rien ne change : tout le monde est prévenu comme avant, jour et nuit.
+
+**Réglages** dans `server/.env`, si les heures de bureau ne sont pas celles du guichet :
+
+| Variable | Rôle |
+|---|---|
+| `BUREAU_HEURES` | Heures de bureau, par exemple `07:30-18:00`. Par défaut, celles de `GUICHET_HEURES` |
+| `BUREAU_JOURS` | Jours de bureau, par exemple `123456`. Par défaut, ceux de `GUICHET_JOURS` |
 
 ## Notifications push (facultatif)
 

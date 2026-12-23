@@ -122,6 +122,12 @@ String deadline(String iso) {
   };
 }
 
+/// « jusqu’à 17 h », « jusqu’à demain 8 h », « jusqu’à lundi 8 h », « jusqu’au 5 janv. 8 h ».
+String untilText(String iso) {
+  final d = deadline(iso);
+  return d.startsWith('le ') ? 'jusqu’au ${d.substring(3)}' : 'jusqu’à $d';
+}
+
 /// Badge du délai qui compte maintenant : texte et ton (neutre, bientôt, dépassé, tenu).
 (String, String) slaBadge(Sla s) {
   final by = deadline(s.currentBy);
