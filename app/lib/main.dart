@@ -21,8 +21,6 @@ Future<void> main() async {
   runApp(CadenceApp(state: state));
 }
 
-final navigatorKey = GlobalKey<NavigatorState>();
-
 class CadenceApp extends StatelessWidget {
   const CadenceApp({super.key, required this.state});
   final AppState state;

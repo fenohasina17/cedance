@@ -217,6 +217,15 @@ L'inventaire du matériel de l'équipe : où il est, qui s'en sert, son numéro 
   Les types et les états écrits librement sont compris (« PC fixe », « Switch », « En panne »…). Les lignes refusées sont listées avec leur raison. Une colonne absente du fichier ne change rien au matériel déjà enregistré. Un import compte 1 500 lignes environ au plus.
 - **Droits** : chaque membre ajoute et modifie le matériel. Seul le responsable peut le supprimer, et les tâches rattachées restent alors, sans matériel. Pour garder l'historique d'un matériel, mieux vaut le marquer « Retiré ».
 
+## Base de connaissances
+
+Quand une tâche est terminée, on note en une ligne comment on l'a résolue. La prochaine fois que la même panne revient (« licence Odoo bloquée », « bourrage imprimante »…), la solution est déjà là.
+
+- **Noter la solution** : sur la fiche d'une tâche terminée, la question « Comment l'avez-vous résolue ? » apparaît sous le statut. On peut aussi cocher la tâche dans une liste : le message « Tâche terminée » propose alors « Noter la solution ». C'est facultatif. Rien n'est demandé pour les tâches qui se répètent.
+- **Qui** : la personne assignée, ses aides et le responsable notent, modifient ou retirent la solution. L'historique de la tâche en garde la trace.
+- **Déjà résolu** : sur une tâche en cours, l'application montre jusqu'à trois solutions de problèmes proches, juste sous la description. Il faut au moins deux mots du titre en commun (un seul si le titre n'a qu'un mot utile). Le même matériel du parc compte pour un mot. Les petits mots (« le », « sur », « de »…), les accents et les pluriels ne comptent pas.
+- **Rechercher** : Équipe › Base de connaissances. La recherche porte sur le titre, la solution, la description et le matériel (numéro et modèle). Chaque mot cherché doit s'y trouver, même tapé à moitié : « licen odoo » trouve « Licence Odoo refusée sur la caisse 1 ». Sans recherche, les 30 solutions les plus récentes s'affichent. Toucher une solution ouvre sa tâche.
+
 ## Notifications push (facultatif)
 
 Sans cette configuration, tout fonctionne, mais sans push. Il faut un projet Firebase (gratuit pour cet usage).

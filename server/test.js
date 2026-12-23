@@ -591,3 +591,61 @@ test('parc informatique : matériel, tâches, import, export et garanties', asyn
   assert.equal((await kim('GET', `/api/tasks/${t1}`)).j.asset, null);
   assert.equal((await kim('GET', `/api/assets/${pc}`)).s, 404);
 });
+
+test('base de connaissances : solution notée, recherche sans accents et solutions proches', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const bao = await member(chef, 'Bao', 'bao@t.mg');
+  const mia = await member(chef, 'Mia', 'mia@t.mg');
+  const mk = async (title, extra = {}) => (await bao('POST', '/api/tasks', { title, ...extra })).j.id;
+  const sol = async (q) => (await mia('GET', `/api/solutions?${q}`)).j;
+  const ids = async (q) => (await sol(q)).solutions.map((x) => x.id);
+  const said = async (id, text) => (await bao('GET', `/api/tasks/${id}`)).j.history.some((h) => h.text === text);
+
+  // Seuls la personne assignée, ses aides et le responsable notent la solution ; elle est notée dans l'historique.
+  const lic = await mk('Licence Odoo bloquée sur la caisse 3');
+  assert.equal((await mia('PATCH', `/api/tasks/${lic}`, { solution: 'x' })).s, 403);
+  assert.equal((await bao('PATCH', `/api/tasks/${lic}`, { status: 'done', solution: '  Réactiver la licence dans Odoo › Paramètres, puis redémarrer la caisse.  ' })).s, 200);
+  assert.equal((await bao('GET', `/api/tasks/${lic}`)).j.task.solution, 'Réactiver la licence dans Odoo › Paramètres, puis redémarrer la caisse.');
+  assert.ok(await said(lic, 'a noté la solution'));
+  assert.match((await bao('PATCH', `/api/tasks/${lic}`, { solution: 'y'.repeat(2001) })).j.error, /Solution : 2000 caractères maximum/);
+
+  const imp = await mk('Imprimante de la compta : bourrage papier');
+  await bao('PATCH', `/api/tasks/${imp}`, { status: 'done', solution: 'Retirer le capot arrière et le rouleau, puis nettoyer.' });
+  await mk('Câblage bureau direction');
+
+  // Sans recherche : les solutions les plus récentes d'abord ; une tâche sans solution n'y est jamais.
+  let r = await sol('');
+  assert.equal(r.total, 2);
+  assert.deepEqual(r.solutions.map((x) => x.title), ['Imprimante de la compta : bourrage papier', 'Licence Odoo bloquée sur la caisse 3']);
+  assert.equal(r.solutions[1].assignee_id, (await bao('GET', '/api/boot')).j.me.id);
+  // Sans accents ni majuscules, au pluriel, en début de mot ; tous les mots doivent se trouver.
+  assert.deepEqual(await ids('q=' + encodeURIComponent('licences BLOQUEES')), [lic]);
+  assert.deepEqual(await ids('q=redemar'), [lic], 'la recherche porte aussi sur la solution');
+  assert.deepEqual(await ids('q=' + encodeURIComponent('imprimante odoo')), []);
+
+  // Solutions proches : au moins deux mots du titre en commun.
+  const lic2 = await mk('Caisse 1 : licence Odoo refusée');
+  r = await sol(`similar=${lic2}`);
+  assert.deepEqual(r.solutions.map((x) => x.id), [lic]);
+  assert.equal(r.solutions[0].score, 3);
+  assert.match(r.solutions[0].solution, /^Réactiver la licence/);
+  assert.deepEqual((await mia('GET', `/api/tasks/${lic2}`)).j.similar.map((x) => x.id), [lic], 'la fiche de la tâche les montre');
+  assert.deepEqual((await mia('GET', `/api/tasks/${lic}`)).j.similar, [], 'pas sur une tâche terminée');
+  assert.deepEqual(await ids(`similar=${await mk('La caisse 2 ne démarre plus')}`), [], 'un seul mot en commun ne suffit pas');
+  assert.equal((await mia('GET', '/api/solutions?similar=99999')).s, 404);
+
+  // Le même matériel compte pour un mot ; son modèle se cherche aussi.
+  const hp = (await bao('POST', '/api/assets', { tag: 'IMP-9', kind: 'imprimante', model: 'HP LaserJet M404' })).j.id;
+  await bao('PATCH', `/api/tasks/${imp}`, { asset_id: hp });
+  assert.deepEqual(await ids(`similar=${await mk('Bourrage en sortie', { asset_id: hp })}`), [imp]);
+  assert.deepEqual(await ids(`similar=${await mk('Bourrage en sortie')}`), [], 'sans le même matériel, un seul mot en commun');
+  assert.deepEqual(await ids('q=m404'), [imp]);
+
+  // Modifier puis retirer la solution.
+  await bao('PATCH', `/api/tasks/${imp}`, { solution: 'Changer le rouleau d’entraînement.' });
+  assert.ok(await said(imp, 'a modifié la solution'));
+  await bao('PATCH', `/api/tasks/${imp}`, { solution: '' });
+  assert.ok(await said(imp, 'a retiré la solution'));
+  assert.equal((await sol('')).total, 1);
+});
