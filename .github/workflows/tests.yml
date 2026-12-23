@@ -1,0 +1,59 @@
+# Lance les tests du serveur et de l'application sur chaque pull request
+# vers main, et après chaque fusion dans main. Aucun secret n'est nécessaire :
+# les tests du serveur démarrent leur propre faux SMTP et faux Firebase, et
+# l'application se compile sans firebase.json.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Un nouveau push sur la même PR annule la vérification précédente.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  serveur:
+    name: serveur
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # Même version que l'image Docker (node:24-alpine) ; node:sqlite
+          # demande au moins Node 22.13.
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  application:
+    name: application
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # Version utilisée par l'équipe (voir app/.metadata) ; pubspec.lock
+          # demande au moins Flutter 3.47 et Dart 3.14.
+          flutter-version: 3.50.1
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
