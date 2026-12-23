@@ -11,6 +11,17 @@ export const DAY_NAMES = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 've
 export const officeOf = (hours, days) => ({ from: hours[0][0], to: hours.at(-1)[1], days });
 export const isOffice = (t, o) => o.days.includes(String(t.getDay())) && minuteOfDay(t) >= o.from && minuteOfDay(t) < o.to;
 
+/** Minuit du dernier jour de bureau avant `t` : la veille, ou le vendredi un lundi. Sans jour de bureau : la veille. */
+export function lastWorkday(t, days) {
+  const d = new Date(t); d.setHours(0, 0, 0, 0);
+  for (let i = 1; i <= 7; i++) {
+    const x = new Date(d); x.setDate(d.getDate() - i);
+    if (days.includes(String(x.getDay()))) return x;
+  }
+  d.setDate(d.getDate() - 1);
+  return d;
+}
+
 const hText = (m) => `${Math.floor(m / 60)} h${m % 60 ? ` ${String(m % 60).padStart(2, '0')}` : ''}`;
 /** « 08:00 » → « 8 h », « 07:30 » → « 7 h 30 » */
 export const timeText = (time) => { const [h, m] = hm(time); return hText(h * 60 + m); };

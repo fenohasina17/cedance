@@ -6,6 +6,7 @@ import '../widgets.dart';
 import 'astreinte.dart';
 import 'forms.dart';
 import 'parc.dart';
+import 'point.dart';
 import 'report.dart';
 import 'shell.dart';
 import 'solutions.dart';
@@ -41,6 +42,15 @@ class TeamView extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.groups_outlined),
+                  title: const Text('Point du matin', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Hier, aujourd’hui, ce qui bloque : le résumé à lire ensemble en 10 minutes'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PointScreen())),
+                ),
+              ),
               Card(
                 child: ListTile(
                   leading: const Icon(Icons.insights_outlined),

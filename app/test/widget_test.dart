@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
 import 'package:cadence/models.dart';
+import 'package:cadence/screens/point.dart';
 import 'package:cadence/screens/report.dart';
 import 'package:cadence/screens/shell.dart';
 import 'package:cadence/screens/solutions.dart' show solutionHint;
@@ -924,6 +925,80 @@ void main() {
     expect(find.textContaining('Objectif atteint'), findsNothing);
     expect(tester.takeException(), isNull);
     semantics.dispose();
+  });
+
+  test('Point du matin : « Hier », ou depuis le dernier jour de bureau', () {
+    expect(sinceLabel('2026-12-22', '2026-12-23'), 'Hier');
+    expect(sinceLabel('2026-12-18', '2026-12-21'), 'Depuis vendredi');
+    expect(sinceLabel('2026-12-14', '2026-12-21'), 'Depuis le 14 décembre');
+  });
+
+  testWidgets('Point du matin : hier, aujourd’hui, ce qui bloque, pour chacun', (tester) async {
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState();
+    Map<String, dynamic> pt(int id, String title, {String status = 'todo', int prio = 2, String? due, int progress = 0, String? project}) =>
+        {'id': id, 'title': title, 'status': status, 'priority': prio, 'due': due, 'progress': progress, 'project': project};
+    s.api = _fakeApi((r) => switch (r.url.path) {
+          '/api/point' => {
+              'date': '2026-12-21',
+              'since': '2026-12-18',
+              'triage': 2,
+              'members': [
+                {
+                  'id': 1, 'name': 'Hery Ra', 'spent': 200,
+                  'done': [pt(31, 'Mise à jour du pare-feu', status: 'done', project: 'Réseau')],
+                  'today': [
+                    pt(32, 'Câblage étage 2', status: 'doing', progress: 40),
+                    pt(33, 'Commande de toners', due: '2026-12-21', prio: 3),
+                    pt(34, 'Relancer le fournisseur', due: '2026-12-17'),
+                  ],
+                  'blocked': [pt(35, 'Migration de la messagerie', status: 'blocked', prio: 4)],
+                  'help': [{'task_id': 36, 'title': 'Imprimante RH', 'to_id': 2, 'to_name': 'Rado Be', 'status': 'open'}],
+                },
+                {'id': 2, 'name': 'Rado Be', 'spent': 0, 'done': [], 'today': [], 'blocked': [], 'help': []},
+              ],
+            },
+          '/api/tasks/32' => {'task': task(32, 'Câblage étage 2', status: 'doing'), 'can': {'own': true, 'work': true, 'help': true}, 'spent': 0},
+          _ => null,
+        });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    Navigator.of(tester.element(find.byType(Shell))).push(MaterialPageRoute(builder: (_) => const PointScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lundi 21 décembre'), findsOneWidget);
+    expect(find.text('2 demandes du guichet attendent d’être réparties.'), findsOneWidget);
+    // Un lundi, la première partie couvre depuis vendredi.
+    expect(find.text('Depuis vendredi'), findsNWidgets(2));
+    expect(find.text('Hery Ra (vous)'), findsOneWidget);
+    expect(find.text('3 h 20'), findsOneWidget);
+    expect(find.text('Mise à jour du pare-feu'), findsOneWidget);
+    expect(find.text('Réseau'), findsOneWidget);
+    expect(find.text('en cours · 40 %'), findsOneWidget);
+    expect(find.text('prévue aujourd’hui'), findsOneWidget);
+    expect(find.text('en retard'), findsOneWidget);
+    expect(find.text('Migration de la messagerie'), findsOneWidget);
+    expect(find.text('aide demandée à Rado'), findsOneWidget);
+    // Rado : rien encore, et rien ne bloque.
+    expect(find.text('Rien de terminé.'), findsOneWidget);
+    expect(find.text('Rien de prévu : à choisir ensemble.'), findsOneWidget);
+    expect(find.text('Rien ne bloque.'), findsOneWidget);
+
+    // Toucher une tâche l'ouvre ; « Ouvrir le guichet » mène à l'onglet Guichet.
+    await tester.tap(find.text('Câblage étage 2'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PointScreen), findsOneWidget);
+    expect(find.text('Câblage étage 2'), findsNWidgets(2), reason: 'la fiche s’ouvre sur le côté');
+    await tester.tapAt(const Offset(20, 800));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ouvrir le guichet'));
+    await tester.pumpAndSettle();
+    expect(Shell.tab.value, 2);
+    expect(find.byType(PointScreen), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {
