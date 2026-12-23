@@ -7,6 +7,7 @@ import 'account.dart';
 import 'board.dart';
 import 'day.dart';
 import 'forms.dart';
+import 'guichet.dart';
 import 'projects.dart';
 import 'team.dart';
 
@@ -28,9 +29,11 @@ class Shell extends StatelessWidget {
     return p;
   }
 
+  static const _account = 5;
   static const _views = [
     ('Ma journée', 'Journée', Icons.today_outlined, Icons.today),
     ('Tableau', 'Tableau', Icons.view_kanban_outlined, Icons.view_kanban),
+    ('Guichet', 'Guichet', Icons.support_agent_outlined, Icons.support_agent),
     ('Projets et routines', 'Projets', Icons.folder_outlined, Icons.folder),
     ('Équipe', 'Équipe', Icons.groups_outlined, Icons.groups),
     ('Mon compte', 'Compte', Icons.person_outline, Icons.person),
@@ -39,35 +42,74 @@ class Shell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Store.of(context);
-    final asks = s.boot!.help.where((h) => h.toId == s.me.id && h.status == 'open').length;
+    final asks = s.boot!.help
+        .where((h) => h.toId == s.me.id && h.status == 'open')
+        .length;
+    final triage = s.boot!.requests.where((d) => d.toTriage).length;
     return ValueListenableBuilder<int>(
       valueListenable: tab,
-      builder: (context, i, _) {
+      builder: (context, sel, _) {
         final wide = MediaQuery.sizeOf(context).width >= 840;
+        // Sur téléphone, « Mon compte » s'ouvre depuis l'avatar en haut : cinq onglets au plus.
+        final i = !wide && sel == _account ? 0 : sel;
         final page = switch (i) {
           0 => const DayView(),
           1 => const BoardView(),
-          2 => const ProjectsView(),
-          3 => const TeamView(),
+          2 => const GuichetView(),
+          3 => const ProjectsView(),
+          4 => const TeamView(),
           _ => const AccountView(),
         };
-        Widget icon(int k, bool sel) {
-          final ic = Icon(sel ? _views[k].$4 : _views[k].$3);
-          return k == 0 && asks > 0 ? Badge(label: Text('$asks'), child: ic) : ic;
+        Widget icon(int k, bool on) {
+          final ic = Icon(on ? _views[k].$4 : _views[k].$3);
+          final n = k == 0 ? asks : (k == 2 ? triage : 0);
+          return n > 0 ? Badge(label: Text('$n'), child: ic) : ic;
         }
 
         final appBar = AppBar(
-          title: Text(_views[i].$1, style: const TextStyle(fontWeight: FontWeight.w700)),
+          title: Text(_views[i].$1,
+              style: const TextStyle(fontWeight: FontWeight.w700)),
           actions: [
             IconButton(
-              tooltip: 'Alertes, ${s.boot!.unread} non ${plural(s.boot!.unread, 'lue')}',
+              tooltip:
+                  'Alertes, ${s.boot!.unread} non ${plural(s.boot!.unread, 'lue')}',
               onPressed: () => showNotifs(context),
-              icon: Badge(isLabelVisible: s.boot!.unread > 0, label: Text('${s.boot!.unread}'), child: const Icon(Icons.notifications_outlined)),
+              icon: Badge(
+                  isLabelVisible: s.boot!.unread > 0,
+                  label: Text('${s.boot!.unread}'),
+                  child: const Icon(Icons.notifications_outlined)),
             ),
+            if (!wide)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: IconButton(
+                  tooltip: 'Mon compte',
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => Scaffold(
+                        appBar: AppBar(title: const Text('Mon compte')),
+                        body: const AccountView()),
+                  )),
+                  icon: CircleAvatar(
+                    radius: 15,
+                    backgroundColor:
+                        Theme.of(context).colorScheme.primaryContainer,
+                    child: Text(s.me.initials,
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onPrimaryContainer)),
+                  ),
+                ),
+              ),
             if (wide)
               Padding(
                 padding: const EdgeInsets.only(right: 16, left: 8),
-                child: FilledButton.icon(onPressed: () => newTask(context), icon: const Icon(Icons.add), label: const Text('Nouvelle tâche')),
+                child: FilledButton.icon(
+                    onPressed: () => newTask(context),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Nouvelle tâche')),
               ),
           ],
         );
@@ -85,9 +127,12 @@ class Shell extends StatelessWidget {
                     backgroundColor: Theme.of(context).colorScheme.side,
                     indicatorColor: Colors.white.withValues(alpha: .16),
                     selectedIconTheme: const IconThemeData(color: Colors.white),
-                    unselectedIconTheme: const IconThemeData(color: Color(0xFFF8E9F2)),
-                    selectedLabelTextStyle: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                    unselectedLabelTextStyle: const TextStyle(color: Color(0xFFF8E9F2)),
+                    unselectedIconTheme:
+                        const IconThemeData(color: Color(0xFFF8E9F2)),
+                    selectedLabelTextStyle: const TextStyle(
+                        color: Colors.white, fontWeight: FontWeight.w600),
+                    unselectedLabelTextStyle:
+                        const TextStyle(color: Color(0xFFF8E9F2)),
                   ),
                 ),
                 child: NavigationRail(
@@ -101,13 +146,20 @@ class Shell extends StatelessWidget {
                       const _Logo(),
                       if (MediaQuery.sizeOf(context).width >= 1100) ...[
                         const SizedBox(width: 10),
-                        const Text('Cadence', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 18)),
+                        const Text('Cadence',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 18)),
                       ],
                     ]),
                   ),
                   destinations: [
                     for (var k = 0; k < _views.length; k++)
-                      NavigationRailDestination(icon: icon(k, false), selectedIcon: icon(k, true), label: Text(_views[k].$2)),
+                      NavigationRailDestination(
+                          icon: icon(k, false),
+                          selectedIcon: icon(k, true),
+                          label: Text(_views[k].$2)),
                   ],
                 ),
               ),
@@ -118,15 +170,21 @@ class Shell extends StatelessWidget {
         return Scaffold(
           appBar: appBar,
           body: body,
-          floatingActionButton: i == 4
+          floatingActionButton: i == 2
               ? null
-              : FloatingActionButton(tooltip: 'Nouvelle tâche', onPressed: () => newTask(context), child: const Icon(Icons.add)),
+              : FloatingActionButton(
+                  tooltip: 'Nouvelle tâche',
+                  onPressed: () => newTask(context),
+                  child: const Icon(Icons.add)),
           bottomNavigationBar: NavigationBar(
             selectedIndex: i,
             onDestinationSelected: (v) => tab.value = v,
             destinations: [
-              for (var k = 0; k < _views.length; k++)
-                NavigationDestination(icon: icon(k, false), selectedIcon: icon(k, true), label: _views[k].$2),
+              for (var k = 0; k < _account; k++)
+                NavigationDestination(
+                    icon: icon(k, false),
+                    selectedIcon: icon(k, true),
+                    label: _views[k].$2),
             ],
           ),
         );
@@ -142,13 +200,24 @@ class _Logo extends StatelessWidget {
         width: 32,
         height: 32,
         padding: const EdgeInsets.fromLTRB(5, 5, 3, 5),
-        decoration: BoxDecoration(color: Brand.side, borderRadius: BorderRadius.circular(7), border: Border.all(color: Colors.white24)),
+        decoration: BoxDecoration(
+            color: Brand.side,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: Colors.white24)),
         child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          for (final (h, c) in [(.35, Brand.peach), (.55, Brand.peach), (.75, Brand.peach), (1.0, Brand.coral)])
+          for (final (h, c) in [
+            (.35, Brand.peach),
+            (.55, Brand.peach),
+            (.75, Brand.peach),
+            (1.0, Brand.coral)
+          ])
             Expanded(
               child: FractionallySizedBox(
                 heightFactor: h,
-                child: Container(margin: const EdgeInsets.only(right: 2), decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(1))),
+                child: Container(
+                    margin: const EdgeInsets.only(right: 2),
+                    decoration: BoxDecoration(
+                        color: c, borderRadius: BorderRadius.circular(1))),
               ),
             ),
         ]),
@@ -171,9 +240,16 @@ void showNotifs(BuildContext context) {
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
             child: Row(children: [
-              Expanded(child: Text('Alertes', style: Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))),
+              Expanded(
+                  child: Text('Alertes',
+                      style: Theme.of(c)
+                          .textTheme
+                          .titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w700))),
               if (st.boot!.unread > 0)
-                TextButton(onPressed: () => st.act((a) => a.post('/api/notifs/read')), child: const Text('Tout marquer comme lu')),
+                TextButton(
+                    onPressed: () => st.act((a) => a.post('/api/notifs/read')),
+                    child: const Text('Tout marquer comme lu')),
             ]),
           ),
           Expanded(
@@ -186,8 +262,15 @@ void showNotifs(BuildContext context) {
                     itemBuilder: (c, k) {
                       final n = list[k];
                       return ListTile(
-                        leading: Icon(n.read ? Icons.notifications_none : Icons.circle, size: n.read ? 22 : 12, color: Theme.of(c).colorScheme.primary),
-                        title: Text(n.text, style: TextStyle(fontWeight: n.read ? FontWeight.normal : FontWeight.w600)),
+                        leading: Icon(
+                            n.read ? Icons.notifications_none : Icons.circle,
+                            size: n.read ? 22 : 12,
+                            color: Theme.of(c).colorScheme.primary),
+                        title: Text(n.text,
+                            style: TextStyle(
+                                fontWeight: n.read
+                                    ? FontWeight.normal
+                                    : FontWeight.w600)),
                         subtitle: Text(when(n.createdAt)),
                         onTap: n.taskId == null
                             ? null

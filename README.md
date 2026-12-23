@@ -20,8 +20,9 @@ Elle ajoute :
 - **Rapport de la semaine** (Équipe > Rapport) : tâches terminées, temps passé, répartition **Run** (tâches ponctuelles et quotidiennes) et **Build** (tâches de projet), détail par membre et export CSV pour Excel.
 - **Notifications push** sur Android et iOS (Firebase Cloud Messaging), en plus des alertes dans l'application et par e-mail.
 - Sur grand écran, la fiche d'une tâche s'ouvre en **panneau latéral**, avec des onglets Étapes, Discussion, Fichiers, Temps et Historique.
+- **Guichet des demandes** : une page publique où les collègues signalent un problème sans compte, et suivent qui s'en occupe et quand (voir plus bas).
 
-La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport.
+La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet. La page `/guichet` des demandeurs, elle, est servie par le serveur.
 
 ## 1. Le serveur
 
@@ -75,6 +76,65 @@ cd server && npm test
 - **Temps réel** : sur mobile et bureau, l'application reçoit les changements tout de suite (flux `/api/events`). Sur le web, elle se met à jour toutes les 15 secondes.
 - **Connexion conservée** : le jeton de session est stocké sur l'appareil (préférences locales) pendant 30 jours. « Se déconnecter » l'efface.
 - **Adresse HTTP** : en production, utilisez l'adresse HTTPS du serveur. Le `http://` n'est autorisé que dans les versions de développement (Android : `http://10.0.2.2:3000` depuis l'émulateur ; iOS : `http://localhost:3000` depuis le simulateur).
+
+## Guichet des demandes
+
+Les collègues hors de l'équipe IT ouvrent `https://<votre serveur>/guichet` (le lien se copie depuis l'onglet **Guichet** de l'application). Ils n'ont pas de compte.
+
+**Côté demandeur** :
+
+1. Ils choisissent une catégorie (imprimante, réseau, logiciel, compte et mot de passe…), décrivent le problème et indiquent l'urgence. Ils peuvent joindre une capture : elle se colle directement (Ctrl+V) ou se glisse dans la zone. Ils donnent aussi leur nom et leur e-mail.
+2. Dans **Mes demandes**, ils voient :
+   - l'étape de leur demande (Reçue, Prise en charge, En cours, Réglée) ;
+   - **qui s'en occupe** ;
+   - **combien de demandes cette personne doit régler avant la leur** ;
+   - l'**heure prévue**.
+   La page se met à jour toute seule.
+3. Quand la tâche passe à « Terminée », ils reçoivent un **accusé de règlement** par e-mail et sur la page. Ils répondent alors à deux questions : « Le problème est-il résolu ? » et une note de 😞 à 😄, avec un commentaire.
+   - Si ce n'est pas résolu, le commentaire est obligatoire. La demande est **rouverte** : elle repasse « À faire » chez le même technicien, et celui-ci est prévenu.
+
+Les demandes sont retrouvées sur le même appareil sans compte. Sur un autre appareil, deux moyens :
+- le lien de suivi reçu par e-mail ;
+- « Vous ne retrouvez pas une demande ? », qui envoie un lien par e-mail.
+
+**Côté équipe**, dans l'onglet **Guichet** de l'application :
+
+- **À trier** : les nouvelles demandes.
+  - Le responsable peut « Attribuer… » à un technicien : il voit la taille de sa file, puis règle la priorité et la durée.
+  - Chacun peut aussi « Je m'en occupe ».
+  - Le responsable peut « Clore sans suite », avec un mot au demandeur.
+  - Une demande attribuée devient une tâche normale (étapes, chronomètre, discussion). Le badge « Guichet » sur la tâche y renvoie.
+- **Files d'attente** : pour chaque technicien, ses demandes dans l'ordre où il les traitera, avec l'heure prévue de chacune.
+- **Avis des demandeurs** : la satisfaction moyenne et les derniers commentaires. Le rapport de la semaine reprend ces chiffres, aussi dans l'export CSV.
+
+**Comment l'heure prévue est calculée** :
+
+- La file d'un technicien est rangée ainsi :
+  - d'abord les tâches « En cours » ;
+  - puis celles « À faire », de la plus urgente à la moins urgente, puis de la plus ancienne à la plus récente ;
+  - « Bloquée » en dernier.
+- Chaque tâche compte pour sa durée prévue, moins l'avancement déjà fait.
+- Le calcul suit les heures d'ouverture (`GUICHET_HEURES`, `GUICHET_JOURS`). Une demande arrivée la nuit est donc prévue le matin.
+- Si un technicien fixe lui-même un rendez-vous (« Fixer l’heure d’intervention » dans la fiche de la tâche), c'est cette heure qui est affichée.
+
+**Réglages** dans `server/.env` (voir `server/.env.example`) :
+
+| Variable | Rôle |
+|---|---|
+| `GUICHET_NOM` | Nom affiché en haut de la page (par défaut « Service informatique ») |
+| `GUICHET_HEURES` | Heures d'ouverture, par défaut `08:00-12:00,13:00-17:00` |
+| `GUICHET_JOURS` | Jours ouvrés, par défaut `12345` (lundi à vendredi ; 0 = dimanche) |
+| `GUICHET_DOMAINES` | Domaines d'e-mail acceptés, par exemple `exemple.mg`. Vide = tous |
+| `APP_URL` | Adresse publique, utilisée dans les liens de suivi envoyés par e-mail |
+
+**Limites et protections** :
+
+- au plus 5 fichiers de 10 Mo par demande, et seulement des formats courants (images, PDF, texte et fichiers journaux) ;
+- un nombre limité de demandes par adresse et par heure ;
+- un champ piège contre les robots ;
+- les e-mails partent seulement si le SMTP est configuré. Sans SMTP, le suivi fonctionne quand même sur l'appareil du demandeur.
+
+**Sur téléphone**, la barre du bas a cinq onglets : Journée, Tableau, Guichet, Projets, Équipe. « Mon compte » s'ouvre depuis l'avatar en haut à droite.
 
 ## Notifications push (facultatif)
 

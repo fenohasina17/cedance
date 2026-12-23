@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
+import { parseHours, addWork } from './agenda.js';
 
 const env = process.env;
 const PORT = Number(env.PORT || 3000);
@@ -73,6 +74,25 @@ CREATE INDEX IF NOT EXISTS times_start ON times(started_at);
 CREATE TABLE IF NOT EXISTS devices(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   platform TEXT NOT NULL, created_at TEXT NOT NULL);
+-- Guichet : demandes déposées par les collègues, sans compte.
+CREATE TABLE IF NOT EXISTS requests(
+  id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
+  place TEXT NOT NULL DEFAULT '', category TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
+  urgency INTEGER NOT NULL DEFAULT 2, state TEXT NOT NULL DEFAULT 'new',
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL, planned_at TEXT, note TEXT NOT NULL DEFAULT '',
+  solved INTEGER, reopened INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS requests_state ON requests(state);
+CREATE INDEX IF NOT EXISTS requests_task ON requests(task_id);
+CREATE INDEX IF NOT EXISTS requests_email ON requests(email);
+CREATE TABLE IF NOT EXISTS request_files(
+  id TEXT PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS feedback(
+  id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
+  task_id INTEGER, assignee_id INTEGER, solved INTEGER NOT NULL, rating INTEGER NOT NULL,
+  comment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS feedback_date ON feedback(created_at);
+CREATE TABLE IF NOT EXISTS guest_links(token TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
 `);
 const cache = new Map();
 const q = (sql) => cache.get(sql) || (cache.set(sql, db.prepare(sql)), cache.get(sql));
@@ -238,6 +258,7 @@ function tick() {
   try {
     if (spawnRoutines()) broadcast();
     run('DELETE FROM sessions WHERE expires<?', Date.now());
+    run('DELETE FROM guest_links WHERE expires<?', Date.now());
     backup();
   } catch (e) { console.error('Tâche périodique :', e); }
 }
@@ -250,8 +271,7 @@ const on = (method, pattern, fn, opts = {}) => routes.push({ method, re: new Reg
 
 on('POST', '/api/login', async ({ req, res, body }) => {
   const mail = String(body.email || '').trim().toLowerCase();
-  const ip = env.TRUST_PROXY === 'true' ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : req.socket.remoteAddress;
-  const key = `${ip}|${mail}`;
+  const key = `${clientIp(req)}|${mail}`;
   const f = fails.get(key);
   if (f && f.n >= 8 && Date.now() - f.t < 15 * 60e3) throw new Err(429, 'Trop de tentatives. Réessayez dans 15 minutes.');
   const u = get('SELECT * FROM users WHERE email=? AND active=1', mail);
@@ -309,6 +329,7 @@ on('GET', '/api/boot', ({ user }) => {
     help: all("SELECT h.* FROM help h WHERE h.status IN('open','accepted') ORDER BY h.id DESC"),
     notifs: all('SELECT * FROM notifs WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id),
     unread: get('SELECT COUNT(*) n FROM notifs WHERE user_id=? AND read=0', user.id).n,
+    requests: teamRequests(), guichet: { name: G.name, url: `${APP_URL}/guichet` },
   };
 }, { early: true });
 
@@ -323,6 +344,7 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
     steps: all('SELECT * FROM steps WHERE task_id=? ORDER BY position, id', t.id),
     times: all('SELECT * FROM times WHERE task_id=? ORDER BY id DESC LIMIT 100', t.id),
     spent: get('SELECT COALESCE(SUM(seconds),0) n FROM times WHERE task_id=? AND ended_at IS NOT NULL', t.id).n,
+    request: (() => { const r = get('SELECT * FROM requests WHERE task_id=?', t.id); return r ? teamView(r, queues(), []) : null; })(),
   };
 });
 
@@ -340,6 +362,7 @@ function syncSteps(t, user) {
     progress, status, status === 'done' ? (t.done_at || now()) : null, now(), t.id);
   if (status !== t.status && status === 'done' && !t.routine_id) {
     notify([t.creator_id, t.assignee_id], user, t.id, `${user.name} a marqué « ${t.title} » comme terminée`);
+    requestDone(t.id, user);
   }
 }
 const step = (id) => get('SELECT * FROM steps WHERE id=?', Number(id)) || (() => { throw new Err(404, 'Cette étape n’existe plus.'); })();
@@ -453,10 +476,22 @@ function report(url) {
     build_spent: l.filter((t) => t.kind === 'build').reduce((n, t) => n + t.spent, 0),
     late: l.filter((t) => t.late).length,
   });
+  // Guichet : avis donnés pendant la période (une demande rouverte peut en recevoir plusieurs).
+  const avis = all('SELECT * FROM feedback WHERE created_at>=? AND created_at<?', a, b);
+  const note = (l) => ({ rated: l.length, satisfaction: l.length ? Math.round((l.reduce((n, x) => n + x.rating, 0) / l.length) * 10) / 10 : null });
   const members = all('SELECT * FROM users WHERE active=1 OR id IN (SELECT DISTINCT assignee_id FROM tasks) ORDER BY name')
-    .map((u) => ({ id: u.id, name: u.name, ...sum(tasks.filter((t) => t.assignee_id === u.id)) }))
-    .filter((m) => m.done || m.spent || get('SELECT active FROM users WHERE id=?', m.id).active);
-  return { from, to, totals: sum(tasks), members, tasks };
+    .map((u) => ({ id: u.id, name: u.name, ...sum(tasks.filter((t) => t.assignee_id === u.id)), ...note(avis.filter((x) => x.assignee_id === u.id)) }))
+    .filter((m) => m.done || m.spent || m.rated || get('SELECT active FROM users WHERE id=?', m.id).active);
+  const guichet = {
+    received: get('SELECT COUNT(*) n FROM requests WHERE created_at>=? AND created_at<?', a, b).n,
+    resolved: get('SELECT COUNT(*) n FROM requests r JOIN tasks t ON t.id=r.task_id WHERE t.done_at>=? AND t.done_at<?', a, b).n,
+    unsolved: avis.filter((x) => !x.solved).length, ...note(avis),
+    comments: avis.filter((x) => x.comment).sort((x, y) => y.created_at.localeCompare(x.created_at)).slice(0, 20).map((x) => ({
+      rating: x.rating, solved: !!x.solved, comment: x.comment, assignee_id: x.assignee_id, created_at: x.created_at,
+      name: get('SELECT name FROM requests WHERE id=?', x.request_id)?.name || '',
+    })),
+  };
+  return { from, to, totals: sum(tasks), members, tasks, guichet };
 }
 on('GET', '/api/report', ({ url }) => report(url));
 on('GET', '/api/report\\.csv', ({ url, res }) => {
@@ -473,6 +508,11 @@ on('GET', '/api/report\\.csv', ({ url, res }) => {
   for (const m of [...r.members, { name: 'Total', ...r.totals }]) {
     lines.push([m.name, m.done, m.run_done, m.build_done, h(m.planned), h(m.spent), h(m.run_spent), h(m.build_spent), m.late]);
   }
+  const g = r.guichet, sat = (v) => (v === null || v === undefined ? '' : String(v).replace('.', ','));
+  lines.push([], ['Guichet', 'Demandes reçues', 'Demandes réglées', 'Avis', 'Satisfaction moyenne (/5)', 'Signalées non résolues'],
+    ['', g.received, g.resolved, g.rated, sat(g.satisfaction), g.unsolved]);
+  lines.push([], ['Membre', 'Avis reçus', 'Satisfaction moyenne (/5)']);
+  for (const m of r.members.filter((x) => x.rated)) lines.push([m.name, m.rated, sat(m.satisfaction)]);
   const csv = `\ufeff${lines.map((l) => l.map(cell).join(';')).join('\r\n')}\r\n`;
   res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store',
     'Content-Disposition': `attachment; filename="rapport-${r.from}-au-${r.to}.csv"` });
@@ -491,6 +531,300 @@ on('DELETE', '/api/devices', ({ user, body }) => {
   run('DELETE FROM devices WHERE token=? AND user_id=?', String(body.token || ''), user.id);
   return { ok: true };
 }, { quiet: true });
+
+
+// ---------- Guichet : demandes des collègues (sans compte) ----------
+// Le demandeur reçoit un lien secret par demande (gardé dans son navigateur) et, si l'e-mail est
+// configuré, un lien valable 30 jours vers toutes ses demandes. L'équipe trie, prend en charge et règle.
+const G = {
+  name: env.GUICHET_NOM || 'Service informatique',
+  hours: parseHours(env.GUICHET_HEURES || '08:00-12:00,13:00-17:00'),
+  days: (env.GUICHET_JOURS || '12345').replace(/[^0-6]/g, '') || '12345',
+  domains: (env.GUICHET_DOMAINES || '').split(',').map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
+  maxFile: Math.min(MAX_FILE, 10 * 1024 * 1024),
+};
+const CATS = {
+  ordinateur: { label: 'Ordinateur', minutes: 45 },
+  imprimante: { label: 'Imprimante', minutes: 30 },
+  reseau: { label: 'Internet / réseau', minutes: 45 },
+  logiciel: { label: 'Logiciel / application', minutes: 30 },
+  compte: { label: 'Compte / mot de passe', minutes: 15 },
+  telephone: { label: 'Téléphone', minutes: 20 },
+  materiel: { label: 'Nouveau matériel', minutes: 60 },
+  autre: { label: 'Autre', minutes: 30 },
+};
+const GUEST_EXT = /\.(png|jpe?g|gif|webp|heic|heif|pdf|txt|log)$/i;
+const hits = new Map();
+function limit(key, max, ms) {
+  const t = Date.now(), l = (hits.get(key) || []).filter((x) => t - x < ms);
+  if (l.length >= max) throw new Err(429, 'Trop d’envois en peu de temps. Réessayez un peu plus tard.');
+  if (hits.size > 20000) hits.clear();
+  l.push(t);
+  hits.set(key, l);
+}
+const clientIp = (req) => (env.TRUST_PROXY === 'true' ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() : req.socket.remoteAddress);
+const fmtWhen = (iso) => new Date(iso).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+function guestLink(mail) {
+  const tok = crypto.randomBytes(24).toString('base64url');
+  run('INSERT INTO guest_links VALUES(?,?,?)', sha(tok), mail, Date.now() + 30 * 864e5);
+  return `${APP_URL}/guichet#lien=${tok}`;
+}
+const guestLinkOk = (tok) => (tok ? get('SELECT * FROM guest_links WHERE token=? AND expires>?', sha(String(tok)), Date.now()) : null);
+function mailGuest(r, subject, body) {
+  if (!mailer) return;
+  sendMail(r.email, `${subject} — ${G.name}`, `Bonjour ${r.name},\n\n${body}\n\n${G.name}\n`)
+    .catch((e) => console.error('E-mail non envoyé à', r.email, ':', e.message));
+}
+const request = (id) => get('SELECT * FROM requests WHERE id=?', Number(id)) || (() => { throw new Err(404, 'Cette demande n’existe plus.'); })();
+const triageOrder = () => all("SELECT id FROM requests WHERE state='new' ORDER BY urgency DESC, created_at, id").map((r) => r.id);
+
+// File d'attente de chaque technicien : la demande en cours d'abord, puis par priorité et par ancienneté.
+// L'heure prévue additionne le temps restant des demandes placées avant, sur les heures ouvrées.
+const RANK = { doing: 0, todo: 1, blocked: 2 };
+function queues() {
+  const rows = all(`SELECT r.id, r.planned_at, r.created_at, t.assignee_id, t.status, t.priority, t.minutes, t.progress
+    FROM requests r JOIN tasks t ON t.id=r.task_id WHERE r.state='taken' AND t.status<>'done'`);
+  rows.sort((a, b) => RANK[a.status] - RANK[b.status] || b.priority - a.priority || a.created_at.localeCompare(b.created_at) || a.id - b.id);
+  const out = new Map(), cursor = new Map();
+  for (const x of rows) {
+    if (x.status === 'blocked') { out.set(x.id, { ahead: null, eta: null, manual: false }); continue; }
+    const c = cursor.get(x.assignee_id) || { at: addWork(new Date(), 0, G.hours, G.days), n: 0 };
+    const left = Math.max(5, Math.round(((x.minutes || 30) * (100 - x.progress)) / 100));
+    const planned = x.planned_at ? new Date(x.planned_at) : null;
+    // Heure fixée par le technicien (« je passe à 14 h ») : elle prime sur l'estimation.
+    const manual = !!planned && planned > c.at;
+    const eta = manual ? new Date(planned.getTime() + left * 6e4) : addWork(c.at, left, G.hours, G.days);
+    out.set(x.id, { ahead: c.n, eta: eta.toISOString(), manual });
+    cursor.set(x.assignee_id, { at: eta, n: c.n + 1 });
+  }
+  return out;
+}
+
+// Ce que voit le demandeur : pas les autres demandes, seulement leur nombre.
+function guestView(r, q, tri) {
+  const t = r.task_id ? get('SELECT * FROM tasks WHERE id=?', r.task_id) : null;
+  const who = t ? get('SELECT name FROM users WHERE id=?', t.assignee_id)?.name : null;
+  const s = q.get(r.id) || {};
+  const done = r.state === 'taken' && t?.status === 'done';
+  const step = r.state !== 'taken' || !t ? 0 : done ? 3 : t.status === 'todo' ? 1 : 2;
+  return {
+    id: r.id, title: r.title, details: r.details, place: r.place, category: r.category, category_label: CATS[r.category]?.label || r.category,
+    urgency: r.urgency, created_at: r.created_at, state: r.state, step, status: t?.status || null, assignee: who || null,
+    ahead: s.ahead ?? null, eta: s.eta || null, manual: !!s.manual, planned_at: r.planned_at,
+    waiting: r.state === 'new' ? tri.indexOf(r.id) : null, done_at: done ? t.done_at : null, note: r.note,
+    solved: r.solved, reopened: r.reopened, files: get('SELECT COUNT(*) n FROM request_files WHERE request_id=?', r.id).n,
+    review: get('SELECT solved, rating, comment, created_at FROM feedback WHERE request_id=? ORDER BY id DESC LIMIT 1', r.id) || null,
+    can_cancel: r.state === 'new' || (r.state === 'taken' && !!t && !done),
+    can_review: done && r.solved === null,
+  };
+}
+// Ce que voit l'équipe : tout, sauf le jeton.
+function teamView(r, q, tri) {
+  const { token: _, ...x } = r;
+  const s = q.get(r.id) || {};
+  const t = r.task_id ? get('SELECT assignee_id, status FROM tasks WHERE id=?', r.task_id) : null;
+  return {
+    ...x, category_label: CATS[r.category]?.label || r.category, default_minutes: CATS[r.category]?.minutes || 30,
+    assignee_id: t?.assignee_id ?? null, task_status: t?.status ?? null, ahead: s.ahead ?? null, eta: s.eta || null, manual: !!s.manual,
+    waiting: r.state === 'new' ? tri.indexOf(r.id) : null,
+    files: all('SELECT id, name, size FROM request_files WHERE request_id=? ORDER BY created_at', r.id),
+    feedback: all('SELECT id, solved, rating, comment, assignee_id, created_at FROM feedback WHERE request_id=? ORDER BY id', r.id),
+  };
+}
+function teamRequests() {
+  const q = queues(), tri = triageOrder(), since = new Date(Date.now() - 30 * 864e5).toISOString();
+  return all(`SELECT * FROM requests WHERE state='new' OR updated_at>?
+      OR (state='taken' AND task_id IN (SELECT id FROM tasks WHERE status<>'done')) ORDER BY id DESC LIMIT 300`, since)
+    .map((r) => teamView(r, q, tri));
+}
+// Demandeur reconnu par le jeton de sa demande, ou par son lien e-mail.
+function guestAccess(body) {
+  if (body.token) {
+    const r = get('SELECT * FROM requests WHERE token=?', sha(String(body.token)));
+    if (r) return r;
+  }
+  const l = guestLinkOk(body.lien);
+  const r = l && body.id && get('SELECT * FROM requests WHERE id=? AND email=?', Number(body.id), l.email);
+  if (r) return r;
+  throw new Err(404, 'Demande introuvable. Le lien a peut-être expiré.');
+}
+// Tâche liée terminée : accusé au demandeur, qui confirme (ou non) et donne son avis.
+function requestDone(taskId, user) {
+  const r = get("SELECT * FROM requests WHERE task_id=? AND state='taken'", taskId);
+  if (!r) return;
+  run('UPDATE requests SET updated_at=? WHERE id=?', now(), r.id);
+  mailGuest(r, `Demande n° ${r.id} réglée`, `${user.name} a réglé votre demande « ${r.title} ».\n\n`
+    + `Le problème est-il vraiment résolu ? Dites-le-nous en un clic et donnez votre avis :\n${guestLink(r.email)}\n\n`
+    + 'Si le problème continue, votre demande sera rouverte aussitôt.');
+}
+
+on('GET', '/api/guichet/config', () => ({
+  name: G.name, mail: !!mailer, domains: G.domains, maxFile: G.maxFile,
+  categories: Object.entries(CATS).map(([id, c]) => ({ id, label: c.label })),
+}), { open: true });
+
+on('POST', '/api/guichet/demandes', ({ req, body }) => {
+  // Champ invisible rempli : un robot. On fait comme si de rien n'était.
+  if (body.site_web) return { id: 0, token: crypto.randomBytes(24).toString('base64url') };
+  limit(`g:${clientIp(req)}`, 30, 3600e3);
+  const name = text(body.name, 'Votre nom', 80, true), mail = email(body.email);
+  if (G.domains.length && !G.domains.some((d) => mail.endsWith(`@${d}`))) {
+    throw new Err(400, `Utilisez votre adresse e-mail professionnelle (${G.domains.map((d) => `@${d}`).join(', ')}).`);
+  }
+  if (!Object.hasOwn(CATS, body.category)) throw new Err(400, 'Choisissez le type de problème.');
+  const title = text(body.title, 'Votre problème en une phrase', 160, true), details = text(body.details, 'Détails', 5000);
+  const place = text(body.place, 'Bureau ou service', 120), urgency = int(body.urgency ?? 2, 'Urgence', 1, 4);
+  limit(`m:${mail}`, 10, 3600e3);
+  const token = crypto.randomBytes(24).toString('base64url');
+  const r = tx(() => {
+    const id = Number(run(`INSERT INTO requests(token,name,email,place,category,title,details,urgency,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`, sha(token), name, mail, place, body.category, title, details, urgency, now(), now()).lastInsertRowid);
+    return request(id);
+  });
+  const admins = all("SELECT id FROM users WHERE role='admin' AND active=1").map((u) => u.id);
+  notify(admins, null, null, `Nouvelle demande au guichet : ${title} (${name}${place ? `, ${place}` : ''})`, details);
+  mailGuest(r, `Demande n° ${r.id} bien reçue`, `Nous avons bien reçu votre demande « ${title} ».\n`
+    + 'Un technicien va la prendre en charge. Vous verrez qui s’en occupe et l’heure prévue sur la page de suivi :\n'
+    + `${guestLink(mail)}`);
+  broadcast();
+  return { id: r.id, token };
+}, { open: true });
+
+on('POST', '/api/guichet/fichiers', async ({ req, url }) => {
+  limit(`f:${clientIp(req)}`, 60, 3600e3);
+  const r = get('SELECT * FROM requests WHERE token=?', sha(String(req.headers['x-suivi'] || '')));
+  if (!r) throw new Err(404, 'Demande introuvable.');
+  if (!['new', 'taken'].includes(r.state)) throw new Err(400, 'Cette demande est close.');
+  const name = text(url.searchParams.get('name'), 'Nom du fichier', 200, true).replace(/[\x00-\x1f\/\\]/g, '_');
+  if (!GUEST_EXT.test(name)) throw new Err(400, 'Joignez une image (capture, photo), un PDF ou un fichier texte.');
+  if (get('SELECT COUNT(*) n FROM request_files WHERE request_id=?', r.id).n >= 5) throw new Err(400, '5 fichiers maximum par demande.');
+  if (Number(req.headers['content-length'] || 0) > G.maxFile) throw new Err(413, `Fichier trop lourd (${G.maxFile / 1048576} Mo maximum).`);
+  const id = crypto.randomUUID(), dest = path.join(UPLOADS, id);
+  let size = 0;
+  const cap = new Transform({ transform(c, _, cb) { size += c.length; cb(size > G.maxFile ? new Err(413, 'Fichier trop lourd.') : null, c); } });
+  try {
+    await pipeline(req, cap, fs.createWriteStream(dest));
+    if (!size) throw new Err(400, 'Ce fichier est vide.');
+    run('INSERT INTO request_files VALUES(?,?,?,?,?)', id, r.id, name, size, now());
+  } catch (e) { fs.rmSync(dest, { force: true }); throw e; }
+  if (r.task_id) log(r.task_id, null, `${r.name} a joint le fichier ${name}`);
+  broadcast(r.task_id);
+  return { ok: true };
+}, { open: true, raw: true });
+
+on('POST', '/api/guichet/suivi', ({ req, body }) => {
+  limit(`s:${clientIp(req)}`, 240, 60e3);
+  const rows = new Map();
+  for (const tk of (Array.isArray(body.tokens) ? body.tokens : []).slice(0, 50)) {
+    const r = get('SELECT * FROM requests WHERE token=?', sha(String(tk)));
+    if (r) rows.set(r.id, r);
+  }
+  const l = guestLinkOk(body.lien);
+  if (l) for (const r of all('SELECT * FROM requests WHERE email=? ORDER BY id DESC LIMIT 50', l.email)) rows.set(r.id, r);
+  const q = queues(), tri = triageOrder();
+  return {
+    lien: body.lien ? (l ? { email: l.email } : null) : undefined,
+    demandes: [...rows.values()].sort((a, b) => b.id - a.id).map((r) => guestView(r, q, tri)),
+  };
+}, { open: true });
+
+on('POST', '/api/guichet/annuler', ({ req, body }) => tx(() => {
+  limit(`a:${clientIp(req)}`, 60, 3600e3);
+  const r = guestAccess(body);
+  const t = r.task_id ? get('SELECT * FROM tasks WHERE id=?', r.task_id) : null;
+  if (!(r.state === 'new' || (r.state === 'taken' && t && t.status !== 'done'))) throw new Err(400, 'Cette demande ne peut plus être annulée.');
+  run("UPDATE requests SET state='cancelled', updated_at=? WHERE id=?", now(), r.id);
+  if (t) {
+    log(t.id, null, `${r.name} a annulé sa demande`);
+    notify([t.assignee_id], null, t.id, `${r.name} a annulé sa demande : ${t.title}`);
+  }
+  broadcast(t?.id);
+  return { ok: true };
+}), { open: true });
+
+on('POST', '/api/guichet/avis', ({ req, body }) => tx(() => {
+  limit(`v:${clientIp(req)}`, 60, 3600e3);
+  const r = guestAccess(body);
+  const t = r.task_id ? get('SELECT * FROM tasks WHERE id=?', r.task_id) : null;
+  if (!(r.state === 'taken' && t?.status === 'done' && r.solved === null)) throw new Err(400, 'Vous pourrez donner votre avis une fois la demande réglée.');
+  if (typeof body.solved !== 'boolean') throw new Err(400, 'Dites-nous si le problème est résolu.');
+  const rating = int(body.rating, 'Votre satisfaction', 1, 5);
+  const comment = text(body.comment, body.solved ? 'Commentaire' : 'Ce qui ne fonctionne pas', 2000, !body.solved);
+  run('INSERT INTO feedback(request_id,task_id,assignee_id,solved,rating,comment,created_at) VALUES(?,?,?,?,?,?,?)',
+    r.id, t.id, t.assignee_id, body.solved ? 1 : 0, rating, comment, now());
+  if (body.solved) {
+    run('UPDATE requests SET solved=1, updated_at=? WHERE id=?', now(), r.id);
+    log(t.id, null, `${r.name} confirme que le problème est résolu (satisfaction ${rating}/5)${comment ? ` : « ${comment} »` : ''}`);
+    notify([t.assignee_id], null, t.id, `${r.name} confirme que « ${t.title} » est résolu — satisfaction ${rating}/5`, comment);
+  } else {
+    // Pas résolu : la demande revient dans la file du même technicien.
+    run("UPDATE tasks SET status='todo', progress=0, done_at=NULL, due=?, updated_at=? WHERE id=?", today(), now(), t.id);
+    run('UPDATE requests SET reopened=reopened+1, planned_at=NULL, updated_at=? WHERE id=?', now(), r.id);
+    log(t.id, null, `${r.name} indique que le problème n’est pas résolu : « ${comment} ». Demande rouverte.`);
+    notify([t.assignee_id, t.creator_id], null, t.id, `Demande rouverte : ${r.name} indique que « ${t.title} » n’est pas résolu`, comment);
+  }
+  broadcast(t.id);
+  return { ok: true };
+}), { open: true });
+
+on('POST', '/api/guichet/rappel', ({ req, body }) => {
+  const mail = email(body.email);
+  limit(`r:${clientIp(req)}`, 10, 3600e3);
+  limit(`r:${mail}`, 3, 3600e3);
+  if (!mailer) throw new Err(400, 'L’envoi d’e-mails n’est pas configuré. Ouvrez vos demandes depuis le navigateur où vous les avez créées.');
+  const last = get('SELECT * FROM requests WHERE email=? ORDER BY id DESC LIMIT 1', mail);
+  // Même réponse que l'adresse soit connue ou non.
+  if (last) mailGuest(last, 'Vos demandes', `Voici le lien vers toutes vos demandes (valable 30 jours) :\n${guestLink(mail)}`);
+  return { ok: true };
+}, { open: true });
+
+// Côté équipe : trier, prendre en charge, fixer une heure, clore sans suite.
+on('POST', '/api/requests/(\\d+)/assign', ({ user, p, body }) => tx(() => {
+  const r = request(p[0]);
+  if (r.state !== 'new') throw new Err(400, 'Cette demande a déjà été prise en charge ou close.');
+  const a = assigneeFor(user, body.assignee_id);
+  const prio = int(body.priority ?? r.urgency, 'Priorité', 1, 4);
+  const min = int(body.minutes ?? CATS[r.category]?.minutes ?? 30, 'Durée', 1, 600000);
+  const desc = `${r.details ? `${r.details}\n\n` : ''}Demande n° ${r.id} de ${r.name}${r.place ? ` (${r.place})` : ''} — ${r.email}`;
+  const id = Number(run(`INSERT INTO tasks(title,description,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`, r.title, desc, a.id, user.id, prio, min, today(), now(), now()).lastInsertRowid);
+  run("UPDATE requests SET state='taken', task_id=?, updated_at=? WHERE id=?", id, now(), r.id);
+  log(id, user, a.id === user.id ? `a pris en charge la demande n° ${r.id} de ${r.name}` : `a confié la demande n° ${r.id} de ${r.name} à ${a.name}`);
+  const s = queues().get(r.id);
+  if (s?.eta) run('UPDATE tasks SET due=? WHERE id=?', today(new Date(s.eta)), id);
+  notify([a.id], user, id, `${user.name} vous a confié une demande du guichet : ${r.title}`, desc);
+  mailGuest(r, `Demande n° ${r.id} prise en charge`, `${a.name} s’occupe de votre demande « ${r.title} ».\n`
+    + `${s?.eta ? `Heure prévue : ${fmtWhen(s.eta)} (estimation).\n` : ''}`
+    + `${s?.ahead ? `Demandes à régler avant la vôtre : ${s.ahead}.\n` : 'Votre demande est la prochaine.\n'}`
+    + `\nSuivre votre demande : ${guestLink(r.email)}`);
+  return { ok: true, id, task: id };
+}));
+
+on('POST', '/api/requests/(\\d+)/close', ({ user, p, body }) => {
+  if (!isAdmin(user)) deny('Seul le responsable peut clore une demande sans suite.');
+  const r = request(p[0]);
+  if (r.state !== 'new') throw new Err(400, 'Seule une demande à trier peut être close sans suite.');
+  const note = text(body.note, 'Message au demandeur', 1000, true);
+  run("UPDATE requests SET state='closed', note=?, updated_at=? WHERE id=?", note, now(), r.id);
+  mailGuest(r, `Demande n° ${r.id} close`, `Votre demande « ${r.title} » a été close.\nMessage de l’équipe : ${note}\n\nVos demandes : ${guestLink(r.email)}`);
+  return { ok: true };
+});
+
+on('PATCH', '/api/requests/(\\d+)', ({ user, p, body }) => {
+  const r = request(p[0]);
+  if (r.state !== 'taken' || !r.task_id) throw new Err(400, 'Cette demande n’est pas en cours de traitement.');
+  canWork(user, task(r.task_id));
+  let at = null;
+  if (body.planned_at) {
+    const d = new Date(String(body.planned_at));
+    if (Number.isNaN(d.getTime()) || d < Date.now() - 864e5 || d > Date.now() + 90 * 864e5) throw new Err(400, 'Heure prévue non valide.');
+    at = d.toISOString();
+  }
+  run('UPDATE requests SET planned_at=?, updated_at=? WHERE id=?', at, now(), r.id);
+  log(r.task_id, user, at ? `a prévu d’intervenir ${fmtWhen(at)}` : 'a retiré l’heure d’intervention prévue');
+  if (at) mailGuest(r, `Demande n° ${r.id} : intervention prévue`, `${user.name} prévoit d’intervenir ${fmtWhen(at)} pour « ${r.title} ».\n\nSuivre votre demande : ${guestLink(r.email)}`);
+  return { ok: true, task: r.task_id };
+});
 
 on('POST', '/api/tasks', ({ user, body }) => tx(() => {
   const a = assigneeFor(user, body.assignee_id);
@@ -553,6 +887,7 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
   if (n.status !== t.status && (n.status === 'done' || n.status === 'blocked') && !t.routine_id) {
     notify([t.creator_id, n.assignee_id], user, t.id, `${user.name} a marqué « ${n.title} » comme ${STATUS[n.status].toLowerCase()}`);
   }
+  if (n.status !== t.status && n.status === 'done') requestDone(t.id, user);
   return { ok: true, task: t.id };
 }));
 
@@ -563,6 +898,9 @@ on('DELETE', '/api/tasks/(\\d+)', ({ user, p }) => {
     throw new Err(400, 'Cette tâche se répète. Arrêtez d’abord la répétition dans « Projets et routines ».');
   }
   const files = all('SELECT id FROM files WHERE task_id=?', t.id);
+  // Demande du guichet liée : elle revient « à trier », sauf si elle était déjà réglée.
+  run(`UPDATE requests SET state=CASE WHEN state='taken' AND ?<>'done' THEN 'new' WHEN state='taken' THEN 'closed' ELSE state END,
+    task_id=NULL, planned_at=NULL, updated_at=? WHERE task_id=?`, t.status, now(), t.id);
   run('DELETE FROM tasks WHERE id=?', t.id);
   for (const f of files) fs.rmSync(path.join(UPLOADS, f.id), { force: true });
   return { ok: true };
@@ -631,12 +969,20 @@ const INLINE = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: '
 on('GET', '/api/files/([0-9a-f-]{36})', ({ p, res, url }) => {
   const f = get('SELECT * FROM files WHERE id=?', p[0]);
   if (!f) throw new Err(404, 'Fichier introuvable.');
+  sendFile(res, url, f);
+});
+function sendFile(res, url, f) {
   const type = url.searchParams.has('voir') ? INLINE[f.name.split('.').pop().toLowerCase()] : null;
   res.writeHead(200, {
     'Content-Type': type || 'application/octet-stream', 'Content-Length': f.size, 'Cache-Control': 'private, max-age=86400',
     'Content-Disposition': `${type ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`,
   });
   fs.createReadStream(path.join(UPLOADS, f.id)).on('error', () => res.destroy()).pipe(res);
+}
+on('GET', '/api/request-files/([0-9a-f-]{36})', ({ p, res, url }) => {
+  const f = get('SELECT * FROM request_files WHERE id=?', p[0]);
+  if (!f) throw new Err(404, 'Fichier introuvable.');
+  sendFile(res, url, f);
 });
 on('DELETE', '/api/files/([0-9a-f-]{36})', ({ user, p }) => {
   const f = get('SELECT * FROM files WHERE id=?', p[0]);
@@ -750,8 +1096,8 @@ const server = http.createServer(async (req, res) => {
     const pathName = url.pathname;
     if (pathName === '/healthz') { get('SELECT 1'); res.end('ok'); return; }
     if (!pathName.startsWith('/api/')) {
-      const f = pathName === '/' ? 'index.html' : pathName.slice(1);
-      if (!['index.html', 'style.css', 'app.js', 'icon.svg'].includes(f)) throw new Err(404, 'Page introuvable.');
+      const f = pathName === '/' ? 'index.html' : /^\/guichet\/?$/.test(pathName) ? 'guichet.html' : pathName.slice(1);
+      if (!['index.html', 'style.css', 'app.js', 'icon.svg', 'guichet.html', 'guichet.css', 'guichet.js'].includes(f)) throw new Err(404, 'Page introuvable.');
       res.writeHead(200, { 'Content-Type': MIME[path.extname(f)], 'Cache-Control': 'no-cache' });
       res.end(fs.readFileSync(path.join(PUBLIC, f)));
       return;

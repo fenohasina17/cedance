@@ -85,6 +85,7 @@ class _DurationFieldState extends State<DurationField> {
           child: DropdownButtonFormField<int>(
             key: ValueKey('unite-$_unit'),
             initialValue: _unit,
+            isExpanded: true,
             decoration: const InputDecoration(labelText: 'Unité'),
             items: const [
               DropdownMenuItem(value: 1, child: Text('minutes')),

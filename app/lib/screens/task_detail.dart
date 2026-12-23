@@ -1,5 +1,4 @@
 import 'package:file_picker/file_picker.dart';
-import 'package:file_saver/file_saver.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
@@ -11,6 +10,7 @@ import '../models.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'forms.dart';
+import 'guichet.dart';
 
 bool get _hasCamera => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
@@ -142,45 +142,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     }
   }
 
-  Future<void> _save(Attachment f, Uint8List bytes) async {
-    final dot = f.name.lastIndexOf('.');
-    final base = dot > 0 ? f.name.substring(0, dot) : f.name;
-    final ext = dot > 0 ? f.name.substring(dot + 1) : '';
-    try {
-      final where = await FileSaver.instance.saveFile(name: base, bytes: bytes, fileExtension: ext, mimeType: MimeType.other);
-      if (mounted) toast(context, where.isEmpty ? 'Fichier enregistré.' : 'Fichier enregistré : $where');
-    } catch (_) {
-      if (mounted) toast(context, 'Enregistrement du fichier impossible.');
-    }
-  }
-
-  Future<void> _open(Attachment f) async {
-    Uint8List bytes;
-    try {
-      bytes = await _store.api!.download(f.id);
-    } on ApiException catch (e) {
-      if (mounted) toast(context, e.message);
-      return;
-    }
-    if (!mounted) return;
-    if (!f.isImage) return _save(f, bytes);
-    showDialog(
-      context: context,
-      builder: (c) => Dialog(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Flexible(child: InteractiveViewer(child: Image.memory(bytes, fit: BoxFit.contain))),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              TextButton(onPressed: () => Navigator.pop(c), child: const Text('Fermer')),
-              const SizedBox(width: 8),
-              FilledButton.icon(onPressed: () => _save(f, bytes), icon: const Icon(Icons.download), label: const Text('Enregistrer')),
-            ]),
-          ),
-        ]),
-      ),
-    );
-  }
+  Future<void> _open(Attachment f) => showFile(context, f.name, () => _store.api!.download(f.id));
 
   Future<void> _addTime() async {
     var minutes = 0;
@@ -259,6 +221,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         ],
         if (t.routineId != null) const TextSpan(text: ' · se répète'),
       ])),
+      if (d.request != null) DemandeInfo(d.request!, canWork: d.canWork, onChanged: _load),
       if (t.description.isNotEmpty) ...[const SizedBox(height: 12), SelectableText(t.description)],
       const SizedBox(height: 16),
       Row(children: [

@@ -29,13 +29,17 @@ class _ReportScreenState extends State<ReportScreen> {
     _load();
   }
 
-  Map<String, String> get _range => {'from': ymd(_monday), 'to': ymd(_monday.add(const Duration(days: 6)))};
+  Map<String, String> get _range =>
+      {'from': ymd(_monday), 'to': ymd(_monday.add(const Duration(days: 6)))};
 
   Future<void> _load() async {
     setState(() => _error = null);
     try {
       final j = await Store.read(context).api!.getQuery('/api/report', _range);
-      if (mounted) setState(() => _r = Report.fromJson(Map<String, dynamic>.from(j as Map)));
+      if (mounted) {
+        setState(
+            () => _r = Report.fromJson(Map<String, dynamic>.from(j as Map)));
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
@@ -52,16 +56,25 @@ class _ReportScreenState extends State<ReportScreen> {
   Future<void> _export() async {
     setState(() => _exporting = true);
     try {
-      final bytes = await Store.read(context).api!.getBytes('/api/report.csv', _range);
+      final bytes =
+          await Store.read(context).api!.getBytes('/api/report.csv', _range);
       final where = await FileSaver.instance.saveFile(
         name: 'rapport-${_range['from']}-au-${_range['to']}',
         bytes: bytes,
         fileExtension: 'csv',
         mimeType: MimeType.csv,
       );
-      if (mounted) toast(context, where.isEmpty ? 'Rapport enregistré.' : 'Rapport enregistré : $where');
+      if (mounted) {
+        toast(
+            context,
+            where.isEmpty
+                ? 'Rapport enregistré.'
+                : 'Rapport enregistré : $where');
+      }
     } catch (e) {
-      if (mounted) toast(context, e is ApiException ? e.message : 'Export impossible.');
+      if (mounted) {
+        toast(context, e is ApiException ? e.message : 'Export impossible.');
+      }
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -78,15 +91,21 @@ class _ReportScreenState extends State<ReportScreen> {
     Widget metric(String label, String value, {Color? color}) => Container(
           width: 160,
           padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .6), borderRadius: BorderRadius.circular(10)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          decoration: BoxDecoration(
+              color: cs.surfaceContainerHighest.withValues(alpha: .6),
+              borderRadius: BorderRadius.circular(10)),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(label, style: small),
             const SizedBox(height: 4),
-            Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: color)),
+            Text(value,
+                style: TextStyle(
+                    fontSize: 22, fontWeight: FontWeight.w700, color: color)),
           ]),
         );
     String h(int m) => dur(m).isEmpty ? '0 h' : dur(m);
-    String pct(int a, int total) => total == 0 ? '—' : '${(a * 100 / total).round()} %';
+    String pct(int a, int total) =>
+        total == 0 ? '—' : '${(a * 100 / total).round()} %';
 
     return Scaffold(
       appBar: AppBar(
@@ -108,74 +127,120 @@ class _ReportScreenState extends State<ReportScreen> {
           Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 900),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Row(children: [
-                  IconButton(tooltip: 'Semaine précédente', onPressed: () => _week(-1), icon: const Icon(Icons.chevron_left)),
-                  Expanded(
-                    child: Text('Du ${longDate(ymd(_monday))} au ${longDate(ymd(end))}',
-                        textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  ),
-                  IconButton(tooltip: 'Semaine suivante', onPressed: isCurrent ? null : () => _week(1), icon: const Icon(Icons.chevron_right)),
-                ]),
-                const SizedBox(height: 12),
-                if (_error != null)
-                  EmptyBox(_error!, action: OutlinedButton(onPressed: _load, child: const Text('Réessayer')))
-                else if (r == null)
-                  const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
-                else ...[
-                  Wrap(spacing: 10, runSpacing: 10, children: [
-                    metric('Tâches terminées', '${r.totals.done}'),
-                    metric('Temps passé', h(r.totals.spent)),
-                    metric('Prévu (terminées)', h(r.totals.planned)),
-                    metric('Terminées en retard', '${r.totals.late}', color: r.totals.late > 0 ? cs.hot : null),
-                  ]),
-                  const SizedBox(height: 20),
-                  Section(
-                    'Run / Build',
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          _SplitBar(run: r.totals.runSpent, buildMin: r.totals.buildSpent),
-                          const SizedBox(height: 12),
-                          Wrap(spacing: 24, runSpacing: 8, children: [
-                            _Legend(color: const Color(0xFF7F77DD), label: 'Run', detail: '${h(r.totals.runSpent)} · ${pct(r.totals.runSpent, r.totals.spent)} · ${r.totals.runDone} ${plural(r.totals.runDone, 'terminée')}'),
-                            _Legend(color: const Color(0xFFD85A30), label: 'Build', detail: '${h(r.totals.buildSpent)} · ${pct(r.totals.buildSpent, r.totals.spent)} · ${r.totals.buildDone} ${plural(r.totals.buildDone, 'terminée')}'),
-                          ]),
-                          const SizedBox(height: 8),
-                          Text('Run : tâches ponctuelles et quotidiennes (exploitation). Build : tâches rattachées à un projet. Temps passé = chronomètre et saisies de la semaine.',
-                              style: small),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(children: [
+                      IconButton(
+                          tooltip: 'Semaine précédente',
+                          onPressed: () => _week(-1),
+                          icon: const Icon(Icons.chevron_left)),
+                      Expanded(
+                        child: Text(
+                            'Du ${longDate(ymd(_monday))} au ${longDate(ymd(end))}',
+                            textAlign: TextAlign.center,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w600)),
+                      ),
+                      IconButton(
+                          tooltip: 'Semaine suivante',
+                          onPressed: isCurrent ? null : () => _week(1),
+                          icon: const Icon(Icons.chevron_right)),
+                    ]),
+                    const SizedBox(height: 12),
+                    if (_error != null)
+                      EmptyBox(_error!,
+                          action: OutlinedButton(
+                              onPressed: _load, child: const Text('Réessayer')))
+                    else if (r == null)
+                      const Padding(
+                          padding: EdgeInsets.all(40),
+                          child: Center(child: CircularProgressIndicator()))
+                    else ...[
+                      Wrap(spacing: 10, runSpacing: 10, children: [
+                        metric('Tâches terminées', '${r.totals.done}'),
+                        metric('Temps passé', h(r.totals.spent)),
+                        metric('Prévu (terminées)', h(r.totals.planned)),
+                        metric('Terminées en retard', '${r.totals.late}',
+                            color: r.totals.late > 0 ? cs.hot : null),
+                      ]),
+                      const SizedBox(height: 20),
+                      Section(
+                        'Run / Build',
+                        child: Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _SplitBar(
+                                      run: r.totals.runSpent,
+                                      buildMin: r.totals.buildSpent),
+                                  const SizedBox(height: 12),
+                                  Wrap(spacing: 24, runSpacing: 8, children: [
+                                    _Legend(
+                                        color: const Color(0xFF7F77DD),
+                                        label: 'Run',
+                                        detail:
+                                            '${h(r.totals.runSpent)} · ${pct(r.totals.runSpent, r.totals.spent)} · ${r.totals.runDone} ${plural(r.totals.runDone, 'terminée')}'),
+                                    _Legend(
+                                        color: const Color(0xFFD85A30),
+                                        label: 'Build',
+                                        detail:
+                                            '${h(r.totals.buildSpent)} · ${pct(r.totals.buildSpent, r.totals.spent)} · ${r.totals.buildDone} ${plural(r.totals.buildDone, 'terminée')}'),
+                                  ]),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                      'Run : tâches ponctuelles et quotidiennes (exploitation). Build : tâches rattachées à un projet. Temps passé = chronomètre et saisies de la semaine.',
+                                      style: small),
+                                ]),
+                          ),
+                        ),
+                      ),
+                      if (r.guichet != null) _GuichetReport(r.guichet!),
+                      Section(
+                        'Par membre',
+                        child: CardList(children: [
+                          for (final m in r.members)
+                            Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(children: [
+                                      Expanded(
+                                          child: Text(m.name,
+                                              style: const TextStyle(
+                                                  fontWeight:
+                                                      FontWeight.w700))),
+                                      Text(
+                                          '${m.done} ${plural(m.done, 'terminée')} · ${h(m.spent)}'),
+                                    ]),
+                                    const SizedBox(height: 8),
+                                    _SplitBar(
+                                        run: m.runSpent,
+                                        buildMin: m.buildSpent,
+                                        height: 8),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                        'Run ${h(m.runSpent)} · Build ${h(m.buildSpent)}${m.late > 0 ? ' · ${m.late} en retard' : ''}'
+                                        '${m.satisfaction != null ? ' · guichet ${rating(m.satisfaction!)}/5 (${m.rated} avis)' : ''}',
+                                        style: small),
+                                  ]),
+                            ),
                         ]),
                       ),
-                    ),
-                  ),
-                  Section(
-                    'Par membre',
-                    child: CardList(children: [
-                      for (final m in r.members)
-                        Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Row(children: [
-                              Expanded(child: Text(m.name, style: const TextStyle(fontWeight: FontWeight.w700))),
-                              Text('${m.done} ${plural(m.done, 'terminée')} · ${h(m.spent)}'),
-                            ]),
-                            const SizedBox(height: 8),
-                            _SplitBar(run: m.runSpent, buildMin: m.buildSpent, height: 8),
-                            const SizedBox(height: 6),
-                            Text('Run ${h(m.runSpent)} · Build ${h(m.buildSpent)}${m.late > 0 ? ' · ${m.late} en retard' : ''}', style: small),
-                          ]),
-                        ),
-                    ]),
-                  ),
-                  Section(
-                    'Tâches de la semaine (${r.tasks.length})',
-                    child: r.tasks.isEmpty
-                        ? const EmptyBox('Aucune tâche terminée ni temps saisi sur cette semaine.')
-                        : CardList(children: [for (final t in r.tasks) _TaskRow(t)]),
-                  ),
-                ],
-              ]),
+                      Section(
+                        'Tâches de la semaine (${r.tasks.length})',
+                        child: r.tasks.isEmpty
+                            ? const EmptyBox(
+                                'Aucune tâche terminée ni temps saisi sur cette semaine.')
+                            : CardList(children: [
+                                for (final t in r.tasks) _TaskRow(t)
+                              ]),
+                      ),
+                    ],
+                  ]),
             ),
           ),
         ]),
@@ -184,8 +249,87 @@ class _ReportScreenState extends State<ReportScreen> {
   }
 }
 
+/// Guichet : demandes reçues et réglées dans la semaine, satisfaction des demandeurs.
+class _GuichetReport extends StatelessWidget {
+  const _GuichetReport(this.g);
+  final GuichetStats g;
+  @override
+  Widget build(BuildContext context) {
+    final s = Store.of(context);
+    final cs = Theme.of(context).colorScheme;
+    final small = TextStyle(fontSize: 13, color: cs.onSurfaceVariant);
+    final sat = g.satisfaction;
+    return Section(
+      'Guichet',
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(spacing: 28, runSpacing: 12, children: [
+              for (final (label, value, hot) in [
+                ('Demandes reçues', '${g.received}', false),
+                ('Réglées', '${g.resolved}', false),
+                (
+                  'Satisfaction',
+                  sat == null
+                      ? '—'
+                      : '${faces[sat.round().clamp(1, 5) - 1]} ${rating(sat)} / 5',
+                  false
+                ),
+                ('Signalées non résolues', '${g.unsolved}', g.unsolved > 0),
+              ])
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(label, style: small),
+                  Text(value,
+                      style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: hot ? cs.hot : null)),
+                ]),
+            ]),
+            if (sat != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                  'Sur ${g.rated} avis donnés par les demandeurs cette semaine.',
+                  style: small),
+            ],
+            if (g.comments.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              const Divider(height: 1),
+              for (final c in g.comments.take(6))
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        ExcludeSemantics(
+                            child: Text(faces[c.rating - 1],
+                                style: const TextStyle(fontSize: 22))),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('« ${c.comment} »'),
+                                Text(
+                                    '${c.name}${c.assigneeId == null ? '' : ' → ${s.user(c.assigneeId).first}'}${c.solved ? '' : ' · pas résolu'}',
+                                    style: small),
+                              ]),
+                        ),
+                      ]),
+                ),
+            ],
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 class _SplitBar extends StatelessWidget {
-  const _SplitBar({required this.run, required this.buildMin, this.height = 14});
+  const _SplitBar(
+      {required this.run, required this.buildMin, this.height = 14});
   final int run, buildMin;
   final double height;
   @override
@@ -200,8 +344,14 @@ class _SplitBar extends StatelessWidget {
         child: total == 0
             ? Container(color: cs.surfaceContainerHighest)
             : Row(children: [
-                if (run > 0) Expanded(flex: run, child: Container(color: const Color(0xFF7F77DD))),
-                if (build > 0) Expanded(flex: build, child: Container(color: const Color(0xFFD85A30))),
+                if (run > 0)
+                  Expanded(
+                      flex: run,
+                      child: Container(color: const Color(0xFF7F77DD))),
+                if (build > 0)
+                  Expanded(
+                      flex: build,
+                      child: Container(color: const Color(0xFFD85A30))),
               ]),
       ),
     );
@@ -209,12 +359,18 @@ class _SplitBar extends StatelessWidget {
 }
 
 class _Legend extends StatelessWidget {
-  const _Legend({required this.color, required this.label, required this.detail});
+  const _Legend(
+      {required this.color, required this.label, required this.detail});
   final Color color;
   final String label, detail;
   @override
-  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
-        Container(width: 12, height: 12, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
+  Widget build(BuildContext context) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+            width: 12,
+            height: 12,
+            decoration: BoxDecoration(
+                color: color, borderRadius: BorderRadius.circular(3))),
         const SizedBox(width: 6),
         Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(width: 6),
@@ -241,7 +397,9 @@ class _TaskRow extends StatelessWidget {
       ].join(' · ')),
       trailing: Text(
         '${dur(t.spent).isEmpty ? '0' : dur(t.spent)} / ${dur(t.planned).isEmpty ? '—' : dur(t.planned)}',
-        style: TextStyle(color: t.planned > 0 && t.spent > t.planned ? cs.hot : null, fontWeight: FontWeight.w600),
+        style: TextStyle(
+            color: t.planned > 0 && t.spent > t.planned ? cs.hot : null,
+            fontWeight: FontWeight.w600),
       ),
     );
   }
