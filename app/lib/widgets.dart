@@ -387,6 +387,9 @@ List<Widget> taskInfo(BuildContext context, Task t,
           style: small),
     if (s.kind(t).isNotEmpty) Text(s.kind(t), style: small),
     if (s.boot!.requestTasks.contains(t.id)) const Tag('Guichet'),
+    // Née d'une alerte : « Rétabli » quand le service est revenu mais que la tâche reste à terminer.
+    if (s.boot!.alertTasks[t.id] case final back?)
+      Tag(back && !t.isDone ? 'Rétabli' : 'Supervision', hot: !back && !t.isDone),
     // Délai de la demande : seulement quand il presse ou qu'il est dépassé.
     if (s.boot!.requestByTask[t.id]?.sla case final sla? when !t.isDone && (sla.current == 'late' || sla.current == 'soon'))
       SlaTag(sla),

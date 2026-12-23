@@ -69,4 +69,8 @@ for (const [who, body, solution] of [
   const id = await t(who, body);
   await call(team[who] || chef, 'PATCH', `/api/tasks/${id}`, { status: 'done', solution });
 }
+// Supervision : une sonde Uptime Kuma signale une panne, ce qui crée une tâche urgente pour Rado.
+const { source } = await call(chef, 'POST', '/api/supervision', { name: 'Sondes des magasins', kind: 'kuma', assignee_id: ids.Rado });
+await fetch(source.url.replace(/^https?:\/\/[^/]+/, base), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ heartbeat: { status: 0, msg: 'Request timeout (48 s)' }, monitor: { id: 1, name: 'Routeur du magasin 2', url: 'http://10.2.0.1' } }) });
 console.log('Démonstration prête :', base);

@@ -8,6 +8,9 @@ services:
     ports:
       # Accessible seulement depuis le serveur : c'est le reverse proxy HTTPS qui publie l'application.
       - "127.0.0.1:${HOST_PORT:-8090}:3000"
+      # Supervision : réception des e-mails de sauvegarde (SUPERVISION_SMTP_PORT=2525 dans .env).
+      # Le port doit être joignable depuis le réseau des outils de sauvegarde.
+      # - "2525:2525"
     volumes:
       - taches-data:/data
 

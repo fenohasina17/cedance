@@ -13,6 +13,7 @@ import 'forms.dart';
 import 'guichet.dart';
 import 'parc.dart';
 import 'solutions.dart';
+import 'supervision.dart';
 import 'templates.dart';
 
 bool get _hasCamera => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
@@ -294,6 +295,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
           ),
         ),
       if (d.request != null) DemandeInfo(d.request!, canWork: d.canWork, onChanged: _load),
+      if (d.alert != null) AlertInfo(d.alert!, done: t.isDone),
       if (t.description.isNotEmpty) ...[const SizedBox(height: 12), SelectableText(t.description)],
       if (!t.isDone && d.similar.isNotEmpty) SimilarSolutions(d.similar),
       const SizedBox(height: 16),

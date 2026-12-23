@@ -218,6 +218,10 @@ class Boot {
         requests = _list(j['requests'], Demande.fromJson),
         guichetUrl = _s((j['guichet'] as Map?)?['url']),
         delais = _list((j['guichet'] as Map?)?['delais'], Delai.fromJson),
+        alertTasks = {
+          for (final a in j['alerts'] as List? ?? const [])
+            if (a is Map) _i(a['task']): _b(a['resolved'])
+        },
         unread = _i(j['unread']);
   final User me;
   final bool mail, push;
@@ -246,6 +250,9 @@ class Boot {
       if (d.taskId != null && d.state == 'taken') d.taskId!: d
   };
   late final Set<int> requestTasks = requestByTask.keys.toSet();
+
+  /// Tâches nées d'une alerte de la supervision : vrai si l'alerte s'est rétablie depuis.
+  final Map<int, bool> alertTasks;
 }
 
 /// Délais d'une priorité, déjà mis en forme (« 1 h », « 1 j »).
@@ -282,6 +289,52 @@ class Sla {
   String get currentBy => waitingTake ? takeBy : fixBy;
 }
 
+/// Outils de supervision qui peuvent créer des tâches.
+const alertTools = {
+  'kuma': 'Uptime Kuma',
+  'zabbix': 'Zabbix',
+  'grafana': 'Grafana / Prometheus',
+  'json': 'Autre outil',
+  'email': 'E-mails (sauvegardes…)',
+};
+
+/// Une source de supervision : un outil, son adresse secrète et la personne qui reçoit ses tâches.
+class AlertSource {
+  AlertSource.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        name = _s(j['name']),
+        kind = alertTools.containsKey(j['kind']) ? j['kind'] as String : 'json',
+        assigneeId = _in(j['assignee_id']),
+        active = _b(j['active']),
+        lastAt = _sn(j['last_at']),
+        lastText = _s(j['last_text']),
+        url = _s(j['url']),
+        email = _s(j['email']),
+        open = _i(j['open']),
+        total = _i(j['total']);
+  final int id, open, total;
+  final int? assigneeId;
+  final String name, kind, lastText, url, email;
+  final String? lastAt;
+  final bool active;
+  bool get byMail => kind == 'email';
+  String get address => byMail ? email : url;
+}
+
+/// L'alerte à l'origine d'une tâche : sa source, combien de fois elle est arrivée, son rétablissement.
+class TaskAlert {
+  TaskAlert.fromJson(Map<String, dynamic> j)
+      : source = _s(j['source']),
+        kind = _s(j['kind']),
+        count = _i(j['count']),
+        createdAt = _s(j['created_at']),
+        lastAt = _s(j['last_at']),
+        resolvedAt = _sn(j['resolved_at']);
+  final String source, kind, createdAt, lastAt;
+  final int count;
+  final String? resolvedAt;
+}
+
 /// Une solution de la base de connaissances : la tâche qu'elle a réglée.
 class Solution {
   Solution.fromJson(Map<String, dynamic> j)
@@ -316,11 +369,17 @@ class TaskDetail {
             ? Asset.fromJson(Map<String, dynamic>.from(j['asset'] as Map))
             : null,
         similar = _list(j['similar'], Solution.fromJson),
+        alert = j['alert'] is Map
+            ? TaskAlert.fromJson(Map<String, dynamic>.from(j['alert'] as Map))
+            : null,
         spentSeconds = _i(j['spent']);
   final Task task;
 
   /// Solutions déjà trouvées pour un problème proche (tâche en cours seulement).
   final List<Solution> similar;
+
+  /// Alerte de la supervision à l'origine de la tâche.
+  final TaskAlert? alert;
   final Demande? request;
   final Asset? asset;
   final List<TaskStep> steps;

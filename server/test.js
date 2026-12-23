@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import net from 'node:net';
 import http from 'node:http'; import crypto from 'node:crypto';
 import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
+import { parseAlerts, mailAlert, parseMail, priorityOf } from './supervision.js';
+import nodemailer from 'nodemailer';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taches-')), PORT = 3917, base = `http://127.0.0.1:${PORT}`;
 const mails = [];
@@ -37,7 +39,7 @@ const fcm = http.createServer((req, res) => {
 }).listen(3919);
 fs.writeFileSync(path.join(dir, 'fcm.json'), JSON.stringify({ project_id: 'demo', client_email: 'svc@demo.iam', token_uri: 'http://127.0.0.1:3919/token',
   private_key: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }) }));
-const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919', GUICHET_HEURES: '00:00-24:00', GUICHET_JOURS: '0123456', GUICHET_DOMAINES: 't.mg' }, stdio: ['ignore', 'inherit', 'inherit'] });
+const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, SUPERVISION_SMTP_PORT: 3920, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919', GUICHET_HEURES: '00:00-24:00', GUICHET_JOURS: '0123456', GUICHET_DOMAINES: 't.mg' }, stdio: ['ignore', 'inherit', 'inherit'] });
 after(() => { srv.kill(); smtp.close(); fcm.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const client = () => { let cookie = ''; return async (m, u, b, raw, h = { 'X-App': '1' }) => {
@@ -648,4 +650,142 @@ test('base de connaissances : solution notée, recherche sans accents et solutio
   await bao('PATCH', `/api/tasks/${imp}`, { solution: '' });
   assert.ok(await said(imp, 'a retiré la solution'));
   assert.equal((await sol('')).total, 1);
+});
+
+test('supervision : lecture des alertes et des e-mails', () => {
+  assert.deepEqual([priorityOf('Disaster'), priorityOf('Haut'), priorityOf('warning'), priorityOf('Moyen'), priorityOf('Information'), priorityOf(''), priorityOf('???')], [4, 4, 3, 3, 2, 4, 4]);
+  assert.deepEqual(parseAlerts({ heartbeat: null, monitor: null, msg: 'Uptime Kuma - Testing' }), { test: true, alerts: [] });
+  assert.deepEqual(parseAlerts({ heartbeat: { status: 3 }, monitor: { id: 1, name: 'x' } }).alerts, [], 'maintenance : rien');
+  assert.deepEqual(parseAlerts([1, 2]).alerts, []);
+  assert.equal(parseAlerts({ test: true }).test, true);
+  assert.equal(parseAlerts({}).test, true, 'corps vide : un essai');
+  const z = parseAlerts({ event_id: 12, event_value: '0', subject: 'Resolved: Ping perdu', host: 'RTR-1' }).alerts[0];
+  assert.deepEqual([z.ref, z.state, z.title], ['id:12', 'resolved', 'Resolved: Ping perdu (RTR-1)']);
+  assert.equal(parseAlerts({ message: 'Onduleur sur batterie\nautonomie 12 min' }).alerts[0].title, 'Onduleur sur batterie');
+  assert.deepEqual(parseAlerts({ id: 'nas-disque', status: 'resolved' }).alerts.map((x) => [x.ref, x.state]), [['id:nas-disque', 'resolved']], 'rétabli sans titre');
+
+  // E-mail encodé (sujet en base64, texte HTML en ISO-8859-1 « quoted-printable ») ; échec et réussite ont la même référence.
+  const raw = ['From: =?UTF-8?Q?Synology_NAS?= <nas@t.mg>', 'Subject: =?UTF-8?B?w4ljaGVjIGRlIGxhIHTDomNoZSBkZSBzYXV2ZWdhcmRlIEVSUA==?=',
+    'Content-Type: multipart/alternative; boundary="b1"', '', '--b1', 'Content-Type: text/html; charset=iso-8859-1',
+    'Content-Transfer-Encoding: quoted-printable', '', '<p>La t=E2che a =E9chou=E9 =E0 03:00.</p><style>p{}</style>', '--b1--', ''].join('\r\n');
+  const m = parseMail(Buffer.from(raw).toString('latin1'));
+  assert.deepEqual(m, { from: 'Synology NAS <nas@t.mg>', subject: 'Échec de la tâche de sauvegarde ERP', text: 'La tâche a échoué à 03:00.' });
+  const fail = mailAlert(m), ok = mailAlert({ from: '', subject: 'TR: La tâche de sauvegarde ERP a réussi', text: '' });
+  assert.deepEqual([fail.state, fail.priority, ok.state, ok.title], ['problem', 4, 'resolved', 'La tâche de sauvegarde ERP a réussi']);
+  assert.equal(fail.ref, ok.ref);
+  assert.equal(mailAlert({ from: '', subject: '[Warning] Job SRV-ERP', text: '' }).priority, 3);
+  assert.equal(mailAlert({ from: '', subject: 'Rapport de sauvegarde', text: 'Statut : réussi, 0 erreur' }).state, 'problem', 'le sujet neutre, le texte parle d’erreur');
+  assert.equal(mailAlert({ from: '', subject: 'Rapport de sauvegarde', text: 'Tout est OK.' }).state, 'resolved');
+});
+
+test('supervision : Uptime Kuma, Grafana, Zabbix et e-mails de sauvegarde créent des tâches', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const ops = await member(chef, 'Ops', 'ops@t.mg');
+  const chefId = (await chef('GET', '/api/boot')).j.me.id, opsId = (await ops('GET', '/api/boot')).j.me.id;
+  const hook = async (src, body) => {
+    const x = await fetch(src.url.replace(/^https?:\/\/[^/]+/, base), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { s: x.status, j: await x.json() };
+  };
+  const detail = async (id) => (await chef('GET', `/api/tasks/${id}`)).j;
+  const sources = async () => (await chef('GET', '/api/supervision')).j.sources;
+
+  // Seul le responsable gère les sources.
+  assert.equal((await ops('GET', '/api/supervision')).s, 403);
+  assert.equal((await ops('POST', '/api/supervision', { name: 'x', kind: 'kuma' })).s, 403);
+  assert.equal((await chef('POST', '/api/supervision', { name: 'x', kind: 'nagios' })).s, 400);
+  const kuma = (await chef('POST', '/api/supervision', { name: 'Sondes', kind: 'kuma', assignee_id: opsId })).j.source;
+  assert.match(kuma.url, /\/api\/hooks\/[0-9a-f]{40}$/);
+  assert.equal(kuma.email, `${kuma.url.split('/').pop()}@localhost`);
+  assert.equal((await chef('GET', '/api/supervision')).j.smtp.port, 3920);
+
+  // Le message d'essai d'Uptime Kuma ne crée rien, mais se voit.
+  let r = await hook(kuma, { heartbeat: null, monitor: null, msg: 'Uptime Kuma - Testing' });
+  assert.deepEqual([r.s, r.j.test], [200, true]);
+  assert.equal((await sources()).find((x) => x.id === kuma.id).last_text, 'Message de test reçu.');
+
+  // Panne : une tâche urgente pour Ops, prévenue.
+  const down = { heartbeat: { status: 0, msg: 'timeout of 48000ms exceeded' }, monitor: { id: 7, name: 'Site boutique', url: 'https://boutique.t.mg' } };
+  r = await hook(kuma, down);
+  const [tk] = r.j.tasks;
+  let d = await detail(tk);
+  assert.deepEqual([d.task.title, d.task.priority, d.task.assignee_id, d.task.status], ['Site boutique ne répond plus', 4, opsId, 'todo']);
+  assert.match(d.task.description, /^timeout of 48000ms exceeded\nhttps:\/\/boutique\.t\.mg\n\nAlerte reçue de « Sondes » \(Uptime Kuma\), /);
+  assert.deepEqual([d.alert.source, d.alert.kind, d.alert.count, d.alert.resolved_at], ['Sondes', 'kuma', 1, null]);
+  assert.ok(d.history.some((h) => h.user_id === null && h.text === 'a créé la tâche à partir d’une alerte de « Sondes »'));
+  let boot = (await ops('GET', '/api/boot')).j;
+  assert.ok(boot.notifs.some((n) => n.text === 'Alerte Sondes : Site boutique ne répond plus'));
+  assert.deepEqual(boot.alerts.find((x) => x.task === tk), { task: tk, resolved: 0 });
+
+  // La même panne qui revient : pas de deuxième tâche.
+  assert.deepEqual((await hook(kuma, down)).j.tasks, [tk]);
+  d = await detail(tk);
+  assert.equal(d.alert.count, 2);
+  assert.ok(d.history.some((h) => h.text === 'signale de nouveau l’alerte (2 fois) : timeout of 48000ms exceeded'));
+  // Rétabli : la tâche reste à terminer, Ops est prévenu.
+  assert.deepEqual((await hook(kuma, { ...down, heartbeat: { status: 1, msg: 'OK' } })).j.tasks, [tk]);
+  d = await detail(tk);
+  assert.ok(d.alert.resolved_at); assert.equal(d.task.status, 'todo');
+  boot = (await ops('GET', '/api/boot')).j;
+  assert.ok(boot.notifs.some((n) => n.text === 'Rétabli : Site boutique ne répond plus. Vérifiez puis terminez la tâche.'));
+  assert.equal(boot.alerts.find((x) => x.task === tk).resolved, 1);
+  // Elle revient alors que la tâche est encore ouverte : toujours la même tâche.
+  assert.deepEqual((await hook(kuma, down)).j.tasks, [tk]);
+  d = await detail(tk);
+  assert.deepEqual([d.alert.count, d.alert.resolved_at], [3, null]);
+  assert.ok(d.history.some((h) => h.text.startsWith('signale que l’alerte revient (3 fois)')));
+  // Tâche terminée : la panne suivante ouvre une nouvelle tâche. En attente ou en maintenance : rien.
+  await ops('PATCH', `/api/tasks/${tk}`, { status: 'done' });
+  r = await hook(kuma, down);
+  assert.equal(r.j.tasks.length, 1); assert.notEqual(r.j.tasks[0], tk);
+  assert.deepEqual((await hook(kuma, { ...down, heartbeat: { status: 2, msg: '' } })).j.tasks, []);
+  assert.equal((await sources()).find((x) => x.id === kuma.id).open, 1);
+
+  // Grafana / Alertmanager : plusieurs alertes ; la gravité donne la priorité ; la tâche va au responsable.
+  const graf = (await chef('POST', '/api/supervision', { name: 'Grafana', kind: 'grafana' })).j.source;
+  r = await hook(graf, { alerts: [
+    { status: 'firing', fingerprint: 'a1', labels: { alertname: 'DisquePlein', instance: 'srv-erp', severity: 'warning' }, annotations: { description: 'Disque C: à 93 %' } },
+    { status: 'firing', fingerprint: 'b2', labels: { alertname: 'CPU' }, annotations: { summary: 'CPU du serveur de fichiers à 100 %' } },
+  ] });
+  const [g1, g2] = await Promise.all(r.j.tasks.map(async (id) => (await detail(id)).task));
+  assert.deepEqual([g1.title, g1.priority, g1.assignee_id], ['DisquePlein sur srv-erp', 3, chefId]);
+  assert.deepEqual([g2.title, g2.priority], ['CPU du serveur de fichiers à 100 %', 4]);
+  assert.deepEqual((await hook(graf, { alerts: [{ status: 'resolved', fingerprint: 'a1', labels: { alertname: 'DisquePlein' } }] })).j.tasks, [g1.id]);
+  assert.equal((await hook(graf, { alerts: [{ status: 'firing', labels: { alertname: 'TestAlert' } }] })).j.test, true);
+
+  // Zabbix (ou tout outil qui poste du JSON) : numéro d'événement, état, hôte.
+  const zbx = (await chef('POST', '/api/supervision', { name: 'Zabbix', kind: 'zabbix' })).j.source;
+  r = await hook(zbx, { id: '4521', status: 'PROBLEM', severity: 'Disaster', host: 'SRV-AD', title: 'Service DNS arrêté', message: 'Le service DNS ne répond plus.' });
+  const z = (await detail(r.j.tasks[0])).task;
+  assert.deepEqual([z.title, z.priority, z.description.split('\n')[0]], ['Service DNS arrêté (SRV-AD)', 4, 'Le service DNS ne répond plus.']);
+  assert.deepEqual((await hook(zbx, { id: '4521', status: 'RESOLVED', title: 'Service DNS arrêté' })).j.tasks, [z.id]);
+
+  // Adresse inconnue, source en pause, nouvelle clé : l'ancienne adresse ne marche plus.
+  assert.equal((await hook({ url: `${base}/api/hooks/${'0'.repeat(40)}` }, { title: 'x' })).s, 404);
+  assert.equal((await chef('PATCH', `/api/supervision/${zbx.id}`, { active: false })).s, 200);
+  assert.equal((await hook(zbx, { title: 'x' })).s, 403);
+  const graf2 = (await chef('PATCH', `/api/supervision/${graf.id}`, { new_key: true, name: 'Grafana prod' })).j.source;
+  assert.notEqual(graf2.url, graf.url); assert.equal(graf2.name, 'Grafana prod'); assert.equal(graf2.kind, 'grafana');
+  assert.equal((await hook(graf, { title: 'x' })).s, 404);
+
+  // Garde-fou : 20 nouvelles tâches par heure et par source au plus.
+  const flood = (await chef('POST', '/api/supervision', { name: 'Bavard', kind: 'json' })).j.source;
+  for (let i = 0; i < 20; i++) assert.equal((await hook(flood, { id: `f${i}`, title: `Alerte ${i}` })).j.tasks.length, 1);
+  r = await hook(flood, { id: 'f20', title: 'Alerte 20' });
+  assert.deepEqual(r.j.tasks, []); assert.match(r.j.results[0], /^Plus de 20 alertes dans l’heure/);
+  assert.equal((await chef('DELETE', `/api/supervision/${flood.id}`)).s, 200);
+  assert.equal((await sources()).some((x) => x.id === flood.id), false);
+
+  // E-mails de sauvegarde, par le port SMTP de réception (avec ou sans identifiant).
+  const bak = (await chef('POST', '/api/supervision', { name: 'Sauvegardes', kind: 'email', assignee_id: opsId })).j.source;
+  const smtp = nodemailer.createTransport({ host: '127.0.0.1', port: 3920, secure: false, ignoreTLS: true });
+  await smtp.sendMail({ from: 'nas@t.mg', to: bak.email, subject: 'Échec de la tâche de sauvegarde ERP', text: 'La tâche a échoué à 03:00 : disque plein.' });
+  await wait(async () => (await sources()).find((x) => x.id === bak.id).open === 1);
+  const mt = (await ops('GET', '/api/boot')).j.tasks.find((t) => t.title === 'Échec de la tâche de sauvegarde ERP');
+  assert.deepEqual([mt.priority, mt.assignee_id], [4, opsId]);
+  assert.match((await detail(mt.id)).task.description, /^De : nas@t\.mg\n\nLa tâche a échoué à 03:00 : disque plein\./);
+  const authed = nodemailer.createTransport({ host: '127.0.0.1', port: 3920, secure: false, ignoreTLS: true, auth: { user: 'nas', pass: 'peu-importe' } });
+  await authed.sendMail({ from: 'nas@t.mg', to: bak.email, subject: 'La tâche de sauvegarde ERP a réussi', text: 'Terminé.' });
+  await wait(async () => !!(await detail(mt.id)).alert.resolved_at);
+  await assert.rejects(smtp.sendMail({ from: 'nas@t.mg', to: `${'0'.repeat(40)}@localhost`, subject: 'x', text: 'x' }), /550/);
 });
