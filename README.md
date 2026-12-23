@@ -59,6 +59,17 @@ Ouvrez le dossier du dépôt dans VS Code, avec les extensions Dart et Flutter. 
 - le simulateur iOS voit le Mac en `http://localhost:3000` ;
 - l'émulateur Android le voit en `http://10.0.2.2:3000`.
 
+Pour comparer le rendu iOS et Android côte à côte, ouvrez un simulateur iPhone et un émulateur Android (un seul de chaque), par exemple :
+
+```bash
+open -a Simulator
+flutter emulators --launch Pixel_10_Pro_XL   # « flutter emulators » liste les émulateurs installés
+```
+
+Dans l'onglet Exécuter et déboguer (⇧⌘D), choisissez ensuite « Cadence (iPhone + Android) » et appuyez sur F5. L'application se lance sur les deux appareils. Un fichier enregistré met à jour les deux, et le bouton Arrêter les arrête ensemble. Pour un seul appareil, il y a aussi « Cadence (iPhone) » et « Cadence (Android) ».
+
+Si VS Code ne propose aucun appareil alors qu'un simulateur est ouvert, rechargez la fenêtre : ⇧⌘P, puis « Developer: Reload Window ». La toute première compilation Android télécharge le NDK et peut prendre une demi-heure. Les suivantes ne prennent qu'une à deux minutes.
+
 ### Construire les versions à distribuer
 
 ```bash
