@@ -53,6 +53,12 @@ flutter run -d chrome --web-port 5555   # version web (le port doit figurer dans
 
 Au premier lancement, saisissez l'adresse du serveur (par exemple `taches.exemple.mg`, ou `http://localhost:3000` en local), puis votre e-mail et votre mot de passe.
 
+### Depuis VS Code
+
+Ouvrez le dossier du dépôt dans VS Code, avec les extensions Dart et Flutter. En bas à droite, choisissez l'appareil : « Start iOS Simulator », un émulateur Android, Chrome ou macOS. Appuyez ensuite sur F5 : la configuration « Cadence (app) » ([`.vscode/launch.json`](.vscode/launch.json)) lance l'application du dossier `app`. Un fichier enregistré pendant que l'application tourne s'applique tout de suite, sans la relancer. Le simulateur iOS et l'émulateur Android atteignent le serveur local différemment :
+- le simulateur iOS voit le Mac en `http://localhost:3000` ;
+- l'émulateur Android le voit en `http://10.0.2.2:3000`.
+
 ### Construire les versions à distribuer
 
 ```bash

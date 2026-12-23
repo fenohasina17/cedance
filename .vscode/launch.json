@@ -1,0 +1,14 @@
+{
+  // F5 lance l'application Flutter sur l'appareil choisi en bas à droite de VS Code
+  // (simulateur iOS, émulateur Android, Chrome ou macOS).
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Cadence (app)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "app",
+      "program": "lib/main.dart"
+    }
+  ]
+}
