@@ -4,11 +4,17 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+/// Clé de zone : le choix fait devant l'avertissement « mot de passe » (voir [ApiException.secret]).
+const secretChoice = #secrets;
+
 /// Erreur renvoyée par le serveur, avec son message en français.
 class ApiException implements Exception {
-  ApiException(this.status, this.message);
+  ApiException(this.status, this.message, [this.secret]);
   final int status;
   final String message;
+
+  /// Garde-fou : le texte ou le fichier semble contenir un mot de passe (kinds, preview, maskable).
+  final Map? secret;
   @override
   String toString() => message;
 }
@@ -38,7 +44,9 @@ class Api {
     final req = http.Request(method, _uri(path, query))..headers.addAll(_headers);
     if (body != null) {
       req.headers['Content-Type'] = 'application/json';
-      req.body = jsonEncode(body);
+      // Réponse au garde-fou des mots de passe : « mask » ou « keep », pour cet envoi seulement.
+      final choice = Zone.current[secretChoice] as String?;
+      req.body = jsonEncode(choice != null && body is Map ? {...body, 'secrets': choice} : body);
     }
     late http.Response res;
     try {
@@ -59,7 +67,7 @@ class Api {
     if (res.statusCode == 401 && path != '/api/login') onUnauthorized?.call();
     if (res.statusCode < 200 || res.statusCode >= 300) {
       final msg = j is Map && j['error'] is String ? j['error'] as String : 'Une erreur est survenue. Réessayez.';
-      throw ApiException(res.statusCode, msg);
+      throw ApiException(res.statusCode, msg, j is Map && j['secret'] is Map ? j['secret'] as Map : null);
     }
     return j;
   }
@@ -80,7 +88,8 @@ class Api {
   }
 
   Future<void> upload(int taskId, String name, Uint8List bytes) async {
-    final req = http.Request('POST', _uri('/api/tasks/$taskId/files', {'name': name}))
+    final choice = Zone.current[secretChoice] as String?;
+    final req = http.Request('POST', _uri('/api/tasks/$taskId/files', {'name': name, if (choice != null) 'secrets': choice}))
       ..headers.addAll(_headers)
       ..headers['Content-Type'] = 'application/octet-stream'
       ..bodyBytes = bytes;

@@ -149,15 +149,20 @@ class AppState extends ChangeNotifier {
 
   /// Exécute une action, puis recharge. Renvoie le message d'erreur s'il y en a un.
   Future<String?> act(Future<dynamic> Function(Api api) fn) async {
+    lastError = null;
     try {
       await fn(api!);
       await refresh();
       changes.value++;
       return null;
     } on ApiException catch (e) {
+      lastError = e;
       return e.message;
     }
   }
+
+  /// La dernière erreur de [act], avec ses détails (par exemple l'avertissement « mot de passe »).
+  ApiException? lastError;
 
   // ---------- Raccourcis de lecture ----------
   User user(int? id) => boot!.users.firstWhere((u) => u.id == id,

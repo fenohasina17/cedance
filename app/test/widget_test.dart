@@ -480,6 +480,84 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Mot de passe dans un message : avertir, puis Modifier, Masquer ou Envoyer quand même', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final s = await _guichetState();
+    final sent = <String>[];
+    s.api = Api('http://test',
+        token: 'jeton-de-test',
+        client: MockClient((r) async {
+          final json = {'content-type': 'application/json; charset=utf-8'};
+          if (r.method == 'POST' && r.url.path == '/api/tasks/7/comments') {
+            sent.add(r.body);
+            final b = jsonDecode(r.body) as Map;
+            if (b['secrets'] == null && '${b['body']}'.contains('Nas!2024')) {
+              return http.Response(
+                  jsonEncode({
+                    'error': 'Ce texte semble contenir un mot de passe.',
+                    'secret': {'kinds': ['un mot de passe'], 'preview': 'Identifiant admin, mot de passe : ••••••', 'maskable': true},
+                  }),
+                  422,
+                  headers: json);
+            }
+            return http.Response('{"ok":true}', 200, headers: json);
+          }
+          final j = switch (r.url.path) {
+            '/api/tasks/7' => {'task': task(7, 'Accès au NAS du magasin 2'), 'can': {'own': true, 'work': true, 'help': true}, 'spent': 0},
+            _ => null,
+          };
+          return j == null
+              ? http.Response('{"error":"Introuvable."}', 404, headers: json)
+              : http.Response(jsonEncode(j), 200, headers: json);
+        }));
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    openTask(tester.element(find.byType(Shell)), 7);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discussion'));
+    await tester.pumpAndSettle();
+    final field = find.widgetWithText(TextField, 'Écrire un message');
+
+    // Le serveur repère un mot de passe : on prévient, avec l'extrait masqué, et rien n'est écrit.
+    await tester.enterText(field, 'Identifiant admin, mot de passe : Nas!2024');
+    await tester.tap(find.byTooltip('Envoyer'));
+    await tester.pumpAndSettle();
+    expect(find.text('Un mot de passe dans ce texte ?'), findsOneWidget);
+    expect(find.text('Ce texte semble contenir un mot de passe.'), findsOneWidget);
+    expect(find.text('Identifiant admin, mot de passe : ••••••'), findsOneWidget);
+    expect(find.textContaining('gestionnaire de mots de passe'), findsOneWidget);
+    // « Modifier » : le message reste à corriger, sans nouvel envoi.
+    await tester.tap(find.text('Modifier'));
+    await tester.pumpAndSettle();
+    expect(sent, hasLength(1));
+    expect(find.text('Identifiant admin, mot de passe : Nas!2024'), findsOneWidget);
+
+    // « Masquer et envoyer » : le même message repart avec secrets: mask, et le champ se vide.
+    await tester.tap(find.byTooltip('Envoyer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Masquer et envoyer'));
+    await tester.pumpAndSettle();
+    expect(sent.skip(1), ['{"body":"Identifiant admin, mot de passe : Nas!2024"}', '{"body":"Identifiant admin, mot de passe : Nas!2024","secrets":"mask"}']);
+    expect(find.text('Le mot de passe a été masqué.'), findsOneWidget);
+    expect(find.text('Identifiant admin, mot de passe : Nas!2024'), findsNothing);
+
+    // « Envoyer quand même » : secrets: keep, sur cet envoi seulement.
+    await tester.enterText(field, 'mdp : Nas!2024');
+    await tester.tap(find.byTooltip('Envoyer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Envoyer quand même'));
+    await tester.pumpAndSettle();
+    expect(sent.last, '{"body":"mdp : Nas!2024","secrets":"keep"}');
+    await tester.enterText(field, 'Le mot de passe est dans le coffre.');
+    await tester.tap(find.byTooltip('Envoyer'));
+    await tester.pumpAndSettle();
+    expect(sent.last, '{"body":"Le mot de passe est dans le coffre."}');
+    expect(find.text('Un mot de passe dans ce texte ?'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Ma journée : en cochant une tâche, « Noter la solution » ouvre la question', (tester) async {
     tester.view.physicalSize = const Size(1179, 2556);
     tester.view.devicePixelRatio = 3;

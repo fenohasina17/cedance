@@ -312,6 +312,26 @@ Hors des heures de bureau, seule la personne de garde est dérangée, et seuleme
 | `BUREAU_HEURES` | Heures de bureau, par exemple `07:30-18:00`. Par défaut, celles de `GUICHET_HEURES` |
 | `BUREAU_JOURS` | Jours de bureau, par exemple `123456`. Par défaut, ceux de `GUICHET_JOURS` |
 
+## Mots de passe
+
+Toute l'équipe lit une tâche, son historique garde tout, et les messages partent aussi par e-mail. Les mots de passe ont leur place dans le gestionnaire de mots de passe de l'équipe (Bitwarden, KeePass…), pas dans une tâche. Cadence prévient donc quand un texte ou un fichier semble en contenir un.
+
+- **Ce qui est vérifié** : les messages de la discussion, le titre et la description d'une tâche, la solution, la demande d'aide, les notes du parc.
+- **Ce qui est repéré** :
+  - un libellé suivi de sa valeur, comme « mot de passe : … », « mdp = … », « clé wifi : … », « code PIN … », « token = … » ;
+  - une adresse avec identifiants (`smb://admin:…@nas`), un `mysql -p…`, un en-tête `Bearer …` ;
+  - les clés privées et les clés d'accès connues (AWS, GitHub, Slack, Google, Stripe…).
+- **Ce qui n'est pas repéré** : parler d'un mot de passe sans le donner (« mot de passe expiré », « mot de passe : voir le coffre », « mot de passe : ****** »).
+- **L'avertissement** montre l'extrait masqué. Trois choix :
+  - **Masquer et envoyer** remplace le mot de passe par `••••••` ;
+  - **Modifier** revient au texte, sans rien envoyer ;
+  - **Envoyer quand même** garde le texte tel quel.
+  
+  Rien n'est écrit ni notifié tant que la personne n'a pas choisi.
+- **Fichiers** : une base de mots de passe (`.kdbx`…), une clé privée (`id_rsa`, `.pem`, `.pfx`…), un fichier nommé « mots de passe… » ou un fichier texte qui en contient demande confirmation avant d'être joint : « Ne pas l'envoyer » ou « Envoyer quand même ».
+- **Le guichet** ne demande rien au demandeur : ce qui ressemble à un mot de passe est masqué d'office, et le formulaire rappelle que l'équipe n'en a jamais besoin.
+- **La supervision** fait de même : une alerte qui cite un mot de passe, par exemple dans une ligne de commande de sauvegarde, arrive masquée.
+
 ## Notifications push (facultatif)
 
 Sans cette configuration, tout fonctionne, mais sans push. Il faut un projet Firebase (gratuit pour cet usage).

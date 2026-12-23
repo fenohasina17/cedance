@@ -49,16 +49,72 @@ void toastRoot(String msg, {SnackBarAction? action}) {
 }
 
 /// Lance une action serveur et affiche le message d'erreur ou de réussite.
+/// Si le serveur trouve ce qui ressemble à un mot de passe, on demande d'abord : masquer, modifier ou envoyer quand même.
 Future<bool> run(BuildContext context, Future<dynamic> Function(dynamic api) fn,
     {String? ok}) async {
-  final err = await Store.read(context).act((a) => fn(a));
+  final st = Store.read(context);
+  var err = await st.act((a) => fn(a));
+  var done = ok;
+  if (st.lastError?.secret case final secret? when context.mounted) {
+    final choice = await secretDialog(context, secret);
+    if (choice == null || !context.mounted) return false;
+    err = await st.act((a) => runZoned(() => fn(a), zoneValues: {secretChoice: choice}));
+    if (choice == 'mask') done = '${ok ?? ''} Le mot de passe a été masqué.'.trim();
+  }
   if (!context.mounted) return err == null;
   if (err != null) {
     toast(context, err);
-  } else if (ok != null) {
-    toast(context, ok);
+  } else if (done != null) {
+    toast(context, done);
   }
   return err == null;
+}
+
+/// Garde-fou : un texte ou un fichier semble contenir un mot de passe. Renvoie « mask », « keep » ou null (ne rien envoyer).
+Future<String?> secretDialog(BuildContext context, Map secret) {
+  final kinds = [for (final k in secret['kinds'] as List? ?? const []) '$k'];
+  final what = kinds.isEmpty
+      ? 'un mot de passe'
+      : kinds.length == 1 ? kinds.first : '${kinds.sublist(0, kinds.length - 1).join(', ')} et ${kinds.last}';
+  final file = secret['maskable'] == false;
+  final preview = '${secret['preview'] ?? ''}';
+  return showDialog<String>(
+    context: context,
+    builder: (c) {
+      final cs = Theme.of(c).colorScheme;
+      return AlertDialog(
+        icon: Icon(Icons.password, color: cs.error),
+        title: Text(file ? 'Des mots de passe dans ce fichier ?' : 'Un mot de passe dans ce texte ?'),
+        content: SizedBox(
+          width: 440,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('${file ? 'Ce fichier' : 'Ce texte'} semble contenir $what.'),
+            if (preview.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .7), borderRadius: BorderRadius.circular(8)),
+                child: Text(preview, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Text(
+                'Toute l’équipe peut lire la tâche, et son historique garde tout. Rangez plutôt ${file ? 'les mots de passe' : 'le mot de passe'} dans le gestionnaire de mots de passe de l’équipe, et indiquez où le trouver.',
+                style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, 'keep'), child: const Text('Envoyer quand même')),
+          if (file)
+            FilledButton(onPressed: () => Navigator.pop(c), child: const Text('Ne pas l’envoyer'))
+          else ...[
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Modifier')),
+            FilledButton(onPressed: () => Navigator.pop(c, 'mask'), child: const Text('Masquer et envoyer')),
+          ],
+        ],
+      );
+    },
+  );
 }
 
 /// Ouvre la fiche d'une tâche : page entière sur téléphone, panneau à droite sur grand écran.

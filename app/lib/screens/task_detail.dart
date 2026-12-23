@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -143,7 +145,19 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       await _store.api!.upload(widget.taskId, name, bytes);
       if (mounted) toast(context, 'Fichier ajouté : $name');
     } on ApiException catch (e) {
-      if (mounted) toast(context, '$name : ${e.message}');
+      if (!mounted) return;
+      // Base de mots de passe, clé privée… : on prévient, et on n'envoie que si la personne insiste.
+      if (e.secret case final secret?) {
+        if (await secretDialog(context, secret) != 'keep' || !mounted) return;
+        try {
+          await runZoned(() => _store.api!.upload(widget.taskId, name, bytes), zoneValues: {secretChoice: 'keep'});
+          if (mounted) toast(context, 'Fichier ajouté : $name');
+        } on ApiException catch (e) {
+          if (mounted) toast(context, '$name : ${e.message}');
+        }
+        return;
+      }
+      toast(context, '$name : ${e.message}');
     }
   }
 
