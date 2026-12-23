@@ -11,6 +11,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'forms.dart';
 import 'guichet.dart';
+import 'templates.dart';
 
 bool get _hasCamera => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
@@ -330,6 +331,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       appBar: AppBar(
         title: const Text('Tâche'),
         actions: [
+          IconButton(
+              tooltip: 'Enregistrer comme modèle', onPressed: () => templateForm(context, from: d), icon: const Icon(Icons.library_add_outlined)),
           if (d.canOwn) IconButton(tooltip: 'Modifier', onPressed: () => _edit(d), icon: const Icon(Icons.edit_outlined)),
           if (d.canOwn)
             IconButton(

@@ -180,6 +180,68 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Modèles : aucun modèle, les modèles proposés sont offerts',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState();
+    Shell.tab.value = 3;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    expect(find.text('Modèles de procédures'), findsOneWidget);
+    expect(find.text('Ajouter les modèles proposés'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Modèles : utiliser un modèle pré-remplit la tâche et ses étapes',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState(templates: [
+      {
+        'id': 7,
+        'title': 'Arrivée d’un employé',
+        'description': 'Nom et service dans la description.',
+        'priority': 3,
+        'minutes': 120,
+        'creator_id': 1,
+        'steps': ['Créer le compte', 'Préparer le poste', 'Créer l’accès Odoo'],
+      }
+    ]);
+    Shell.tab.value = 3;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    expect(find.text('Arrivée d’un employé'), findsOneWidget);
+    expect(find.textContaining('3 étapes · '), findsOneWidget);
+    expect(find.textContaining('priorité haute'), findsOneWidget);
+
+    await tester.tap(find.text('Utiliser'));
+    await tester.pumpAndSettle();
+    expect(find.text('Partir d’un modèle'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Arrivée d’un employé'), findsOneWidget,
+        reason: 'le titre vient du modèle');
+    expect(find.text('3 étapes à cocher'), findsOneWidget);
+    await tester.tap(find.byTooltip('Retirer cette étape').first);
+    await tester.pump();
+    expect(find.text('2 étapes à cocher'), findsOneWidget);
+    expect(find.text('Créer le compte'), findsNothing);
+    await tester.tap(find.text('Annuler'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Modifier le modèle'));
+    await tester.pumpAndSettle();
+    expect(find.text('Modifier le modèle'), findsOneWidget);
+    expect(find.text('3 étapes : l’avancement de la tâche suivra les étapes cochées.'), findsOneWidget);
+    expect(find.text('Supprimer'), findsOneWidget);
+    await tester.tap(find.text('Annuler'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Guichet sur téléphone : cinq onglets, compte dans l’avatar',
       (tester) async {
     tester.view.physicalSize = const Size(1179, 2556);
@@ -202,7 +264,7 @@ void main() {
   });
 }
 
-Future<AppState> _guichetState() async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const []}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -278,6 +340,7 @@ Future<AppState> _guichetState() async {
     'notifs': [],
     'unread': 0,
     'tasks': [task(5, 'Écran qui clignote', due: today)],
+    'templates': templates,
     'guichet': {
       'name': 'Service informatique',
       'url': 'http://localhost/guichet',

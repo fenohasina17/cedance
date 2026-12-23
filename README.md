@@ -21,8 +21,9 @@ Elle ajoute :
 - **Notifications push** sur Android et iOS (Firebase Cloud Messaging), en plus des alertes dans l'application et par e-mail.
 - Sur grand écran, la fiche d'une tâche s'ouvre en **panneau latéral**, avec des onglets Étapes, Discussion, Fichiers, Temps et Historique.
 - **Guichet des demandes** : une page publique où les collègues signalent un problème sans compte, et suivent qui s'en occupe et quand (voir plus bas).
+- **Modèles de procédures** : une tâche type avec ses étapes déjà prêtes, créée en un clic (voir plus bas).
 
-La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet. La page `/guichet` des demandeurs, elle, est servie par le serveur.
+La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet ni les modèles. La page `/guichet` des demandeurs, elle, est servie par le serveur.
 
 ## 1. Le serveur
 
@@ -156,6 +157,20 @@ Chaque demande a deux délais, selon sa priorité : un pour être **prise en cha
 - les e-mails partent seulement si le SMTP est configuré. Sans SMTP, le suivi fonctionne quand même sur l'appareil du demandeur.
 
 **Sur téléphone**, la barre du bas a cinq onglets : Journée, Tableau, Guichet, Projets, Équipe. « Mon compte » s'ouvre depuis l'avatar en haut à droite.
+
+## Modèles de procédures
+
+Pour les travaux qui reviennent (arrivée d'un employé, installation d'une caisse…), un modèle crée la tâche avec toutes ses étapes en un clic. Personne n'oublie une étape, et la façon de faire ne dépend plus d'une seule personne.
+
+- **Où** : Projets > Modèles de procédures. Au début, un bouton propose quatre modèles prêts à adapter :
+  - « Arrivée d'un employé » : compte et e-mail, poste, accès Odoo, dossiers partagés, matériel, explications ;
+  - « Départ d'un employé » : désactiver les comptes, transférer les e-mails, changer les mots de passe partagés, récupérer le matériel ;
+  - « Installation d'une caisse » : matériel, point de vente Odoo, tests d'impression et de tiroir, vente de test, formation ;
+  - « Contrôle des sauvegardes » : sauvegarde de la nuit, restauration d'un fichier au hasard, copie hors site.
+- **Utiliser** : depuis la liste (« Utiliser »), ou dans « Nouvelle tâche » avec le champ « Partir d'un modèle ». Le modèle remplit le titre, la description, la priorité, la durée et les étapes. On peut retirer une étape avant de créer la tâche. L'historique de la tâche indique le modèle utilisé.
+- **Créer un modèle** : « Nouveau modèle » (une étape par ligne), ou depuis une tâche déjà bien faite, avec le bouton « Enregistrer comme modèle » de sa fiche.
+- **Droits** : chaque membre peut créer un modèle. Seuls son auteur et le responsable peuvent le modifier ou le supprimer. Supprimer un modèle ne touche pas aux tâches déjà créées.
+- Les étapes ne s'appliquent pas aux tâches quotidiennes.
 
 ## Notifications push (facultatif)
 

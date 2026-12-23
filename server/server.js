@@ -74,6 +74,11 @@ CREATE INDEX IF NOT EXISTS times_start ON times(started_at);
 CREATE TABLE IF NOT EXISTS devices(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   platform TEXT NOT NULL, created_at TEXT NOT NULL);
+-- Modèles de procédures : une tâche type et ses étapes (liste JSON de titres).
+CREATE TABLE IF NOT EXISTS templates(
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  priority INTEGER NOT NULL DEFAULT 2, minutes INTEGER NOT NULL DEFAULT 0, steps TEXT NOT NULL DEFAULT '[]',
+  creator_id INTEGER REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 -- Guichet : demandes déposées par les collègues, sans compte.
 CREATE TABLE IF NOT EXISTS requests(
   id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
@@ -328,6 +333,7 @@ on('GET', '/api/boot', ({ user }) => {
     projects: all(`SELECT p.*, COUNT(t.id) total, COALESCE(SUM(t.status='done'),0) done, COALESCE(ROUND(AVG(t.progress)),0) progress
       FROM projects p LEFT JOIN tasks t ON t.project_id=p.id GROUP BY p.id ORDER BY p.archived, p.due IS NULL, p.due, p.name`),
     routines: all('SELECT * FROM routines WHERE active=1 ORDER BY title'),
+    templates: all('SELECT * FROM templates ORDER BY title COLLATE NOCASE').map(tplView),
     tasks: all(`SELECT t.*, (SELECT COUNT(*) FROM comments c WHERE c.task_id=t.id) comments,
         (SELECT COUNT(*) FROM files f WHERE f.task_id=t.id) files,
         (SELECT COUNT(*) FROM help h WHERE h.task_id=t.id AND h.status IN('open','accepted')) help,
@@ -889,6 +895,8 @@ on('POST', '/api/tasks', ({ user, body }) => tx(() => {
   const a = assigneeFor(user, body.assignee_id);
   const title = text(body.title, 'Titre', 200, true), desc = text(body.description, 'Description', 10000);
   const prio = int(body.priority ?? 2, 'Priorité', 1, 4), min = int(body.minutes ?? 0, 'Durée', 0, 600000);
+  const steps = stepList(body.steps);
+  if (body.days !== undefined && steps.length) throw new Err(400, 'Les étapes ne s’appliquent pas aux tâches quotidiennes.');
   if (body.days !== undefined) { // tâche quotidienne
     const days = [...new Set(String(body.days))].filter((c) => '0123456'.includes(c)).sort().join('');
     if (!days) throw new Err(400, 'Choisissez au moins un jour de la semaine.');
@@ -899,7 +907,9 @@ on('POST', '/api/tasks', ({ user, body }) => tx(() => {
   }
   const id = Number(run(`INSERT INTO tasks(title,description,project_id,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?,?)`, title, desc, project(body.project_id), a.id, user.id, prio, min, date(body.due), now(), now()).lastInsertRowid);
-  log(id, user, 'a créé la tâche');
+  steps.forEach((x, i) => run('INSERT INTO steps(task_id,title,position,created_at) VALUES(?,?,?,?)', id, x, i + 1, now()));
+  const model = body.template_id ? get('SELECT title FROM templates WHERE id=?', Number(body.template_id))?.title : null;
+  log(id, user, model ? `a créé la tâche à partir du modèle « ${model} »` : 'a créé la tâche');
   notify([a.id], user, id, `${user.name} vous a assigné : ${title}`, desc);
   return { id, task: id };
 }));
@@ -1068,6 +1078,82 @@ on('PATCH', '/api/projects/(\\d+)', ({ user, p, body }) => {
     'due' in body ? date(body.due) : x.due, 'archived' in body ? (body.archived ? 1 : 0) : x.archived, x.id);
   return { ok: true };
 });
+// ---------- Modèles de procédures ----------
+// En un clic, une tâche avec ses étapes déjà prêtes : on n'oublie plus d'étape, et le savoir-faire
+// ne repose plus sur une seule personne. Chacun peut créer un modèle ; son auteur ou le responsable le modifie.
+const EXAMPLES = [
+  { title: 'Arrivée d’un employé', priority: 3, minutes: 120,
+    description: 'À faire avant le premier jour : nom, service, poste et date d’arrivée dans la description.',
+    steps: ['Créer le compte et l’adresse e-mail', 'Préparer le poste (installation, mises à jour, antivirus)',
+      'Créer l’accès Odoo avec les bons droits', 'Ajouter aux groupes et aux dossiers partagés',
+      'Configurer l’imprimante et le téléphone', 'Remettre le matériel et faire signer la fiche de remise',
+      'Expliquer les bases : mot de passe, sauvegarde, comment demander de l’aide au guichet'] },
+  { title: 'Départ d’un employé', priority: 3, minutes: 60,
+    description: 'Le jour du départ : nom, service et date dans la description.',
+    steps: ['Désactiver le compte et l’adresse e-mail', 'Fermer l’accès Odoo',
+      'Transférer les e-mails et les fichiers au responsable', 'Changer les mots de passe partagés qu’il connaissait',
+      'Récupérer le matériel (portable, téléphone, badge)', 'Retirer des groupes et des listes de diffusion',
+      'Noter le matériel rendu'] },
+  { title: 'Installation d’une caisse', priority: 3, minutes: 180, description: 'Magasin et numéro de caisse dans le titre.',
+    steps: ['Vérifier le matériel (PC, écran, imprimante tickets, tiroir, lecteur de codes-barres)',
+      'Installer et mettre à jour le poste', 'Configurer le point de vente Odoo',
+      'Tester l’impression des tickets et l’ouverture du tiroir', 'Faire une vente et un retour de test',
+      'Montrer au caissier l’ouverture et la clôture de caisse'] },
+  { title: 'Contrôle des sauvegardes', priority: 2, minutes: 30, description: '',
+    steps: ['Vérifier que la sauvegarde de la nuit s’est terminée sans erreur', 'Contrôler la date et la taille des fichiers',
+      'Restaurer un fichier au hasard pour vérifier qu’il s’ouvre', 'Vérifier la copie hors site',
+      'Noter le résultat dans la discussion de la tâche'] },
+];
+function tplView(t) { return { ...t, steps: JSON.parse(t.steps) }; }
+function stepList(v) {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new Err(400, 'Étapes non valides.');
+  const l = v.map((x) => text(x, 'Étape', 200)).filter(Boolean);
+  if (l.length > 100) throw new Err(400, '100 étapes maximum.');
+  return l;
+}
+const tplFields = (b) => ({
+  title: text(b.title, 'Nom du modèle', 200, true), description: text(b.description, 'Description', 10000),
+  priority: int(b.priority ?? 2, 'Priorité', 1, 4), minutes: int(b.minutes ?? 0, 'Durée', 0, 600000), steps: stepList(b.steps),
+});
+const tpl = (id) => get('SELECT * FROM templates WHERE id=?', Number(id)) || (() => { throw new Err(404, 'Ce modèle n’existe plus.'); })();
+const tplTaken = (title, id = 0) => {
+  if (get('SELECT 1 FROM templates WHERE title=? COLLATE NOCASE AND id<>?', title, id)) throw new Err(400, 'Un modèle porte déjà ce nom.');
+};
+const tplAdd = (f, user) => Number(run('INSERT INTO templates(title,description,priority,minutes,steps,creator_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
+  f.title, f.description, f.priority, f.minutes, JSON.stringify(f.steps), user.id, now(), now()).lastInsertRowid);
+
+on('POST', '/api/templates', ({ user, body }) => {
+  const f = tplFields(body);
+  tplTaken(f.title);
+  return { ok: true, id: tplAdd(f, user) };
+});
+// Les modèles proposés (arrivée, départ, caisse, sauvegardes), sans doublon.
+on('POST', '/api/templates/exemples', ({ user }) => tx(() => {
+  let added = 0;
+  for (const e of EXAMPLES) {
+    if (get('SELECT 1 FROM templates WHERE title=? COLLATE NOCASE', e.title)) continue;
+    tplAdd(e, user);
+    added++;
+  }
+  return { ok: true, added };
+}));
+on('PATCH', '/api/templates/(\\d+)', ({ user, p, body }) => {
+  const t = tpl(p[0]);
+  if (!owns(user, t)) deny('Seul l’auteur du modèle ou le responsable peut le modifier.');
+  const f = tplFields({ ...tplView(t), ...body });
+  tplTaken(f.title, t.id);
+  run('UPDATE templates SET title=?, description=?, priority=?, minutes=?, steps=?, updated_at=? WHERE id=?',
+    f.title, f.description, f.priority, f.minutes, JSON.stringify(f.steps), now(), t.id);
+  return { ok: true };
+});
+on('DELETE', '/api/templates/(\\d+)', ({ user, p }) => {
+  const t = tpl(p[0]);
+  if (!owns(user, t)) deny('Seul l’auteur du modèle ou le responsable peut le supprimer.');
+  run('DELETE FROM templates WHERE id=?', t.id);
+  return { ok: true };
+});
+
 on('DELETE', '/api/routines/(\\d+)', ({ user, p }) => {
   const r = get('SELECT * FROM routines WHERE id=?', Number(p[0]));
   if (!r) throw new Err(404, 'Routine introuvable.');

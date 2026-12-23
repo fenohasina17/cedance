@@ -140,13 +140,15 @@ DropdownButtonFormField<int> priorityField(int value, ValueChanged<int> on) => D
     );
 
 // ---------- Nouvelle tâche ----------
-void newTask(BuildContext context, {int? projectId}) {
-  showForm(context, 'Nouvelle tâche', (c) => _TaskForm(projectId: projectId));
+/// Avec [template], la tâche part d'un modèle de procédure (titre, priorité, durée, étapes).
+void newTask(BuildContext context, {int? projectId, Template? template}) {
+  showForm(context, 'Nouvelle tâche', (c) => _TaskForm(projectId: projectId, template: template));
 }
 
 class _TaskForm extends StatefulWidget {
-  const _TaskForm({this.projectId});
+  const _TaskForm({this.projectId, this.template});
   final int? projectId;
+  final Template? template;
   @override
   State<_TaskForm> createState() => _TaskFormState();
 }
@@ -160,11 +162,35 @@ class _TaskFormState extends State<_TaskForm> {
   String? _due;
   final Set<int> _days = {1, 2, 3, 4, 5};
   bool _busy = false;
+  Template? _tpl;
+  List<String> _steps = [];
 
   @override
   void initState() {
     super.initState();
     _project = widget.projectId;
+    if (widget.template != null) _apply(widget.template);
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _desc.dispose();
+    super.dispose();
+  }
+
+  /// Reprend un modèle. Le titre et la description tapés à la main sont gardés ;
+  /// ceux d'un modèle choisi juste avant sont remplacés.
+  void _apply(Template? t) {
+    final old = _tpl;
+    _tpl = t;
+    _steps = [...?t?.steps];
+    if (t == null) return;
+    if (_title.text.trim().isEmpty || _title.text == old?.title) _title.text = t.title;
+    if (_desc.text.trim().isEmpty || _desc.text == old?.description) _desc.text = t.description;
+    _prio = t.priority;
+    _minutes = t.minutes;
+    if (_kind == 'q') _kind = 's';
   }
 
   Future<void> _save() async {
@@ -180,8 +206,12 @@ class _TaskFormState extends State<_TaskForm> {
       'minutes': _minutes,
       if (_kind == 'q') 'days': _days.join() else 'due': _due,
       if (_kind == 'p') 'project_id': _project,
+      if (_kind != 'q' && _steps.isNotEmpty) 'steps': _steps,
+      if (_tpl != null) 'template_id': _tpl!.id,
     };
-    final ok = await run(context, (a) => a.post('/api/tasks', body), ok: _kind == 'q' ? 'Tâche quotidienne créée.' : 'Tâche créée.');
+    final n = _kind == 'q' ? 0 : _steps.length;
+    final ok = await run(context, (a) => a.post('/api/tasks', body),
+        ok: _kind == 'q' ? 'Tâche quotidienne créée.' : (n > 0 ? 'Tâche créée avec $n ${plural(n, 'étape')}.' : 'Tâche créée.'));
     if (!mounted) return;
     setState(() => _busy = false);
     if (ok) Navigator.pop(context);
@@ -191,9 +221,34 @@ class _TaskFormState extends State<_TaskForm> {
   Widget build(BuildContext context) {
     final s = Store.of(context);
     final projects = s.boot!.projects.where((p) => !p.archived).toList();
+    final models = s.boot!.templates;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      TextField(controller: _title, autofocus: true, decoration: const InputDecoration(labelText: 'Titre'), maxLength: 200),
+      if (models.isNotEmpty) ...[
+        DropdownButtonFormField<int>(
+          key: ValueKey('modele-${_tpl?.id}'),
+          initialValue: _tpl?.id ?? 0,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Partir d’un modèle', prefixIcon: Icon(Icons.checklist_rtl)),
+          items: [
+            const DropdownMenuItem(value: 0, child: Text('Aucun : tâche vide')),
+            for (final t in models)
+              DropdownMenuItem(
+                  value: t.id, child: Text('${t.title} · ${t.steps.length} ${plural(t.steps.length, 'étape')}', overflow: TextOverflow.ellipsis)),
+          ],
+          onChanged: (v) => setState(() => _apply(models.where((t) => t.id == v).firstOrNull)),
+        ),
+        _gap,
+      ],
+      TextField(controller: _title, autofocus: widget.template == null, decoration: const InputDecoration(labelText: 'Titre'), maxLength: 200),
       TextField(controller: _desc, decoration: const InputDecoration(labelText: 'Description (facultatif)'), minLines: 3, maxLines: 8),
+      if (_steps.isNotEmpty) ...[
+        _gap,
+        if (_kind == 'q')
+          Text('Les étapes du modèle ne s’appliquent pas aux tâches quotidiennes.',
+              style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant))
+        else
+          _StepsPreview(_steps, onRemove: (i) => setState(() => _steps.removeAt(i))),
+      ],
       _gap,
       SegmentedButton<String>(
         segments: const [
@@ -245,9 +300,34 @@ class _TaskFormState extends State<_TaskForm> {
         Expanded(child: priorityField(_prio, (v) => setState(() => _prio = v))),
       ]),
       _gap,
-      DurationField(minutes: _minutes, onChanged: (v) => _minutes = v),
+      DurationField(key: ValueKey('duree-${_tpl?.id}'), minutes: _minutes, onChanged: (v) => _minutes = v),
       formButtons(context, 'Créer la tâche', _busy ? null : _save),
     ]);
+  }
+}
+
+/// Étapes reprises du modèle, avant la création : on peut en retirer.
+class _StepsPreview extends StatelessWidget {
+  const _StepsPreview(this.steps, {required this.onRemove});
+  final List<String> steps;
+  final ValueChanged<int> onRemove;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
+      decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .5), borderRadius: BorderRadius.circular(8)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${steps.length} ${plural(steps.length, 'étape')} à cocher', style: const TextStyle(fontWeight: FontWeight.w600)),
+        for (final (i, x) in steps.indexed)
+          Row(children: [
+            Icon(Icons.check_box_outline_blank, size: 18, color: cs.onSurfaceVariant),
+            const SizedBox(width: 8),
+            Expanded(child: Text(x)),
+            IconButton(tooltip: 'Retirer cette étape', visualDensity: VisualDensity.compact, icon: const Icon(Icons.close, size: 18), onPressed: () => onRemove(i)),
+          ]),
+      ]),
+    );
   }
 }
 

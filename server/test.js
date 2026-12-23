@@ -443,3 +443,48 @@ test('guichet : délais de traitement, alerte et rapport', async () => {
   const csv = (await chef('GET', '/api/report.csv')).j;
   assert.match(csv, /Prises en charge;dont dans les délais/);
 });
+
+test('modèles de procédures : exemples, création, utilisation et droits', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const ida = await member(chef, 'Ida', 'ida@t.mg'), jo = await member(chef, 'Jo', 'jo@t.mg');
+  const models = async (c = chef) => (await c('GET', '/api/boot')).j.templates;
+
+  // Les modèles proposés s'ajoutent une seule fois.
+  assert.equal((await chef('POST', '/api/templates/exemples')).j.added, 4);
+  assert.equal((await chef('POST', '/api/templates/exemples')).j.added, 0, 'pas de doublon');
+  let l = await models(ida);
+  assert.deepEqual(l.map((t) => t.title), ['Arrivée d’un employé', 'Contrôle des sauvegardes', 'Départ d’un employé', 'Installation d’une caisse']);
+  assert.ok(l.every((t) => Array.isArray(t.steps) && t.steps.length >= 5));
+
+  // Un membre crée son modèle ; les étapes vides sont ignorées.
+  const r = await ida('POST', '/api/templates', { title: 'Changer un toner', priority: 2, minutes: 15, steps: ['Commander le toner', '  ', 'Remplacer la cartouche', 'Imprimer une page de test'] });
+  assert.equal(r.s, 200);
+  const id = r.j.id;
+  assert.deepEqual((await models()).find((t) => t.id === id).steps, ['Commander le toner', 'Remplacer la cartouche', 'Imprimer une page de test']);
+  assert.equal((await ida('POST', '/api/templates', { title: 'changer UN toner' })).s, 400, 'nom déjà pris');
+  assert.equal((await ida('POST', '/api/templates', { title: 'Autre', steps: 'pas une liste' })).s, 400);
+  assert.equal((await ida('POST', '/api/templates', { title: 'Trop', steps: Array.from({ length: 101 }, (_, i) => `É${i}`) })).s, 400);
+
+  // Seuls son auteur et le responsable le modifient ou le suppriment.
+  assert.equal((await jo('PATCH', `/api/templates/${id}`, { minutes: 5 })).s, 403);
+  assert.equal((await jo('DELETE', `/api/templates/${id}`)).s, 403);
+  assert.equal((await ida('PATCH', `/api/templates/${id}`, { minutes: 20 })).s, 200);
+  let m = (await models()).find((t) => t.id === id);
+  assert.equal(m.minutes, 20); assert.equal(m.steps.length, 3, 'le reste ne change pas');
+  assert.equal((await chef('PATCH', `/api/templates/${id}`, { steps: [...m.steps, 'Ranger l’ancienne cartouche'] })).s, 200);
+  m = (await models()).find((t) => t.id === id);
+  assert.equal(m.steps.length, 4);
+
+  // Utiliser un modèle : la tâche est créée avec ses étapes, dans l'ordre.
+  const t = (await ida('POST', '/api/tasks', { title: 'Changer le toner de la compta', priority: m.priority, minutes: m.minutes, steps: m.steps, template_id: id })).j.id;
+  const d = (await ida('GET', `/api/tasks/${t}`)).j;
+  assert.deepEqual(d.steps.map((x) => x.title), m.steps);
+  assert.equal(d.task.progress, 0);
+  assert.ok(d.history.some((x) => x.text === 'a créé la tâche à partir du modèle « Changer un toner »'));
+  assert.equal((await ida('POST', '/api/tasks', { title: 'Tous les jours', days: '12345', steps: ['a'] })).s, 400, 'pas d’étapes sur une tâche quotidienne');
+
+  assert.equal((await chef('DELETE', `/api/templates/${id}`)).s, 200);
+  assert.equal((await models()).some((x) => x.id === id), false);
+  assert.equal((await chef('DELETE', `/api/templates/${id}`)).s, 404);
+});
