@@ -8,6 +8,7 @@ import 'board.dart';
 import 'day.dart';
 import 'forms.dart';
 import 'guichet.dart';
+import 'parc.dart';
 import 'projects.dart';
 import 'team.dart';
 
@@ -29,13 +30,16 @@ class Shell extends StatelessWidget {
     return p;
   }
 
-  static const _account = 5;
+  // Sur téléphone, la barre du bas a cinq onglets ; le parc s'ouvre depuis Équipe
+  // et « Mon compte » depuis l'avatar.
+  static const _phoneTabs = 5;
   static const _views = [
     ('Ma journée', 'Journée', Icons.today_outlined, Icons.today),
     ('Tableau', 'Tableau', Icons.view_kanban_outlined, Icons.view_kanban),
     ('Guichet', 'Guichet', Icons.support_agent_outlined, Icons.support_agent),
     ('Projets et routines', 'Projets', Icons.folder_outlined, Icons.folder),
     ('Équipe', 'Équipe', Icons.groups_outlined, Icons.groups),
+    ('Parc informatique', 'Parc', Icons.devices_outlined, Icons.devices),
     ('Mon compte', 'Compte', Icons.person_outline, Icons.person),
   ];
 
@@ -51,13 +55,14 @@ class Shell extends StatelessWidget {
       builder: (context, sel, _) {
         final wide = MediaQuery.sizeOf(context).width >= 840;
         // Sur téléphone, « Mon compte » s'ouvre depuis l'avatar en haut : cinq onglets au plus.
-        final i = !wide && sel == _account ? 0 : sel;
+        final i = !wide && sel >= _phoneTabs ? 0 : sel;
         final page = switch (i) {
           0 => const DayView(),
           1 => const BoardView(),
           2 => const GuichetView(),
           3 => const ProjectsView(),
           4 => const TeamView(),
+          5 => const ParcView(),
           _ => const AccountView(),
         };
         Widget icon(int k, bool on) {
@@ -180,7 +185,7 @@ class Shell extends StatelessWidget {
             selectedIndex: i,
             onDestinationSelected: (v) => tab.value = v,
             destinations: [
-              for (var k = 0; k < _account; k++)
+              for (var k = 0; k < _phoneTabs; k++)
                 NavigationDestination(
                     icon: icon(k, false),
                     selectedIcon: icon(k, true),

@@ -488,3 +488,106 @@ test('modèles de procédures : exemples, création, utilisation et droits', asy
   assert.equal((await models()).some((x) => x.id === id), false);
   assert.equal((await chef('DELETE', `/api/templates/${id}`)).s, 404);
 });
+
+test('parc informatique : matériel, tâches, import, export et garanties', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const kim = await member(chef, 'Kim', 'kim@t.mg');
+  const ymd = (days) => new Date(Date.now() + days * 864e5).toLocaleDateString('sv-SE', { timeZone: 'Indian/Antananarivo' });
+  const fr = (iso) => iso.split('-').reverse().join('/');
+  const list = async () => (await kim('GET', '/api/assets')).j.assets;
+  const alerts = async (c, re) => (await c('GET', '/api/boot')).j.notifs.filter((n) => re.test(n.text));
+  const tick = async () => { srv.kill('SIGUSR2'); await new Promise((r) => setTimeout(r, 300)); };
+
+  // Un membre ajoute du matériel ; le numéro est unique, sans tenir compte des majuscules.
+  let r = await kim('POST', '/api/assets', { tag: 'PC-10', kind: 'portable', model: 'Dell Latitude 5440', serial: 'SN123', holder: 'Mamy Rakoto', site: 'Siège', bought: '15/03/2024', warranty: ymd(400) });
+  assert.equal(r.s, 200);
+  const pc = r.j.id;
+  r = await kim('POST', '/api/assets', { tag: 'pc-10' });
+  assert.equal(r.s, 400); assert.match(r.j.error, /PC-10 est déjà utilisé \(Dell Latitude 5440\)/);
+  assert.equal((await kim('POST', '/api/assets', { tag: 'X', kind: 'fusée' })).s, 400);
+  assert.match((await kim('POST', '/api/assets', { tag: 'X', warranty: '31/02/2027' })).j.error, /Fin de garantie : date « 31\/02\/2027 » non valide/);
+  assert.equal((await kim('POST', '/api/assets', { tag: 'PC-2' })).s, 200);
+  let l = await list();
+  assert.deepEqual(l.map((a) => a.tag), ['PC-2', 'PC-10'], 'PC-2 avant PC-10');
+  assert.equal(l[0].kind, 'poste'); assert.equal(l[1].bought, '2024-03-15'); assert.equal(l[1].status, 'service'); assert.equal(l[1].tasks, 0);
+
+  // Les tâches se rattachent au matériel ; sa fiche montre l'historique des interventions.
+  const t1 = (await kim('POST', '/api/tasks', { title: 'Écran qui clignote', asset_id: pc })).j.id;
+  assert.equal((await kim('POST', '/api/tasks', { title: 'x', asset_id: 9999 })).s, 404);
+  let d = (await kim('GET', `/api/tasks/${t1}`)).j;
+  assert.equal(d.asset.tag, 'PC-10'); assert.equal(d.asset.holder, 'Mamy Rakoto');
+  assert.ok(d.history.some((h) => h.text === 'a rattaché le matériel PC-10'));
+  const t2 = (await kim('POST', '/api/tasks', { title: 'Batterie à changer' })).j.id;
+  assert.equal((await kim('PATCH', `/api/tasks/${t2}`, { asset_id: pc })).s, 200);
+  assert.equal((await kim('PATCH', `/api/tasks/${t1}`, { status: 'done' })).s, 200);
+  let a = (await kim('GET', `/api/assets/${pc}`)).j;
+  assert.equal(a.asset.tasks, 2); assert.equal(a.asset.open, 1);
+  assert.deepEqual(a.tasks.map((t) => t.title).sort(), ['Batterie à changer', 'Écran qui clignote']);
+  assert.equal((await kim('PATCH', `/api/tasks/${t2}`, { asset_id: null })).s, 200);
+  assert.ok((await kim('GET', `/api/tasks/${t2}`)).j.history.some((h) => h.text === 'a retiré le matériel'));
+  assert.equal((await kim('GET', `/api/assets/${pc}`)).j.asset.tasks, 1);
+
+  // Modification partielle : le reste ne change pas.
+  assert.equal((await kim('PATCH', `/api/assets/${pc}`, { status: 'reparation', notes: 'Clavier HS' })).s, 200);
+  a = (await kim('GET', `/api/assets/${pc}`)).j.asset;
+  assert.equal(a.status, 'reparation'); assert.equal(a.model, 'Dell Latitude 5440'); assert.equal(a.notes, 'Clavier HS');
+
+  // Export pour Excel.
+  let csv = (await kim('GET', '/api/assets.csv')).j;
+  assert.match(csv, /^\ufeff?Numéro;Type;Modèle;N° de série;Utilisateur;Lieu;État;Achat;Fin de garantie;Interventions;Notes\r\n/);
+  assert.match(csv, /\r\nPC-10;Portable;Dell Latitude 5440;SN123;Mamy Rakoto;Siège;En réparation;15\/03\/2024;\d\d\/\d\d\/\d{4};1;Clavier HS\r\n/);
+
+  // Import d'un fichier tenu à la main : en-têtes approchants, mise à jour par numéro, lignes refusées expliquées.
+  const file = [
+    'N° inventaire;Désignation;Type;Utilisateur;Emplacement;Etat;Fin garantie;Remarque',
+    `PC-10;Dell Latitude 5440;Portable;Mamy Rakoto;Siège, bureau 2;en service;${fr(ymd(12))};`,
+    'IMP-1;HP LaserJet M404;Imprimante laser;;Magasin Analakely;;;"Toner ""noir"" ; commandé"',
+    'SW-1;Cisco SG350;switch;;Baie du siège;Stock;;',
+    ';Ligne sans numéro;;;;;;',
+    'SW-2;;réseau;;;;30/02/2027;',
+    '',
+  ].join('\r\n');
+  r = await kim('POST', '/api/assets/import', { csv: file });
+  assert.equal(r.s, 200);
+  assert.equal(r.j.added, 2); assert.equal(r.j.updated, 1);
+  assert.deepEqual(r.j.skipped.map((x) => x.line), [5, 6]);
+  assert.match(r.j.skipped[0].reason, /numéro manquant/); assert.match(r.j.skipped[1].reason, /30\/02\/2027/);
+  l = await list();
+  const by = (tag) => l.find((x) => x.tag === tag);
+  assert.equal(by('PC-10').site, 'Siège, bureau 2'); assert.equal(by('PC-10').status, 'service');
+  assert.equal(by('PC-10').serial, 'SN123', 'colonne absente du fichier : valeur gardée');
+  assert.equal(by('IMP-1').kind, 'imprimante'); assert.equal(by('IMP-1').notes, 'Toner "noir" ; commandé');
+  assert.equal(by('SW-1').kind, 'reseau'); assert.equal(by('SW-1').status, 'stock');
+  assert.equal((await kim('POST', '/api/assets/import', { csv: 'Nom;Lieu\nA;B' })).s, 400, 'sans colonne Numéro');
+
+  // Le fichier exporté se réimporte tel quel, formules neutralisées comprises.
+  assert.equal((await kim('POST', '/api/assets', { tag: 'X-1', model: '=1+1' })).s, 200);
+  csv = (await kim('GET', '/api/assets.csv')).j;
+  assert.match(csv, /\r\nX-1;Poste fixe;"'=1\+1";/);
+  r = (await kim('POST', '/api/assets/import', { csv })).j;
+  assert.equal(r.added, 0); assert.equal(r.updated, 5); assert.deepEqual(r.skipped, []);
+  assert.equal((await list()).find((x) => x.tag === 'X-1').model, '=1+1');
+
+  // Garanties : une seule alerte, au responsable, 30 jours avant la fin ; rien pour le matériel retiré ou déjà hors garantie.
+  await kim('POST', '/api/assets', { tag: 'OLD-1', status: 'retire', warranty: ymd(5) });
+  await kim('POST', '/api/assets', { tag: 'OLD-2', warranty: ymd(-3) });
+  await tick();
+  let g = await alerts(chef, /garantie/i);
+  assert.equal(g.length, 1); assert.equal(g[0].text, `Garantie bientôt finie : PC-10 (Dell Latitude 5440) le ${fr(ymd(12))}`);
+  assert.equal((await alerts(kim, /garantie/i)).length, 0);
+  await tick();
+  assert.equal((await alerts(chef, /garantie/i)).length, 1, 'pas de deuxième alerte');
+  await kim('POST', '/api/assets', { tag: 'GA-1', warranty: ymd(20) });
+  await kim('POST', '/api/assets', { tag: 'GA-2', model: 'APC 1500', kind: 'onduleur', warranty: ymd(25) });
+  await tick();
+  g = await alerts(chef, /garantie/i);
+  assert.equal(g.length, 2);
+  assert.equal(g[0].text, `2 garanties finissent dans les 30 jours : GA-1 le ${fr(ymd(20))}, GA-2 (APC 1500) le ${fr(ymd(25))}`);
+
+  // Seul le responsable supprime ; les tâches restent, sans matériel.
+  assert.equal((await kim('DELETE', `/api/assets/${pc}`)).s, 403);
+  assert.equal((await chef('DELETE', `/api/assets/${pc}`)).s, 200);
+  assert.equal((await kim('GET', `/api/tasks/${t1}`)).j.asset, null);
+  assert.equal((await kim('GET', `/api/assets/${pc}`)).s, 404);
+});

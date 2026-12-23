@@ -94,6 +94,7 @@ class Task {
         description = _s(j['description']),
         projectId = _in(j['project_id']),
         routineId = _in(j['routine_id']),
+        assetId = _in(j['asset_id']),
         assigneeId = _i(j['assignee_id']),
         creatorId = _i(j['creator_id']),
         priority = _i(j['priority']),
@@ -122,6 +123,9 @@ class Task {
       stepsDone,
       spentSeconds;
   final int? projectId, routineId;
+
+  /// Matériel du parc concerné par la tâche.
+  final int? assetId;
   final String title, description, status, createdAt;
   final String? due, doneAt;
   bool get isDone => status == 'done';
@@ -289,9 +293,13 @@ class TaskDetail {
         request = j['request'] is Map
             ? Demande.fromJson(Map<String, dynamic>.from(j['request'] as Map))
             : null,
+        asset = j['asset'] is Map
+            ? Asset.fromJson(Map<String, dynamic>.from(j['asset'] as Map))
+            : null,
         spentSeconds = _i(j['spent']);
   final Task task;
   final Demande? request;
+  final Asset? asset;
   final List<TaskStep> steps;
   final List<TimeEntry> times;
   final int spentSeconds;
@@ -300,6 +308,96 @@ class TaskDetail {
   final List<Attachment> files;
   final List<HelpRequest> help;
   final List<HistoryEntry> history;
+}
+
+// ---------- Parc informatique ----------
+const assetKinds = {
+  'poste': 'Poste fixe',
+  'portable': 'Portable',
+  'ecran': 'Écran',
+  'imprimante': 'Imprimante',
+  'caisse': 'Caisse',
+  'reseau': 'Réseau',
+  'onduleur': 'Onduleur',
+  'serveur': 'Serveur',
+  'telephone': 'Téléphone',
+  'autre': 'Autre',
+};
+const assetStates = {
+  'service': 'En service',
+  'stock': 'En stock',
+  'reparation': 'En réparation',
+  'retire': 'Retiré',
+};
+
+/// Un équipement du parc : poste, imprimante, caisse, switch…
+class Asset {
+  Asset.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        tag = _s(j['tag']),
+        kind =
+            assetKinds.containsKey(j['kind']) ? j['kind'] as String : 'autre',
+        model = _s(j['model']),
+        serial = _s(j['serial']),
+        holder = _s(j['holder']),
+        site = _s(j['site']),
+        status = assetStates.containsKey(j['status'])
+            ? j['status'] as String
+            : 'service',
+        bought = _sn(j['bought']),
+        warranty = _sn(j['warranty']),
+        notes = _s(j['notes']),
+        tasks = _i(j['tasks']),
+        open = _i(j['open']);
+  final int id, tasks, open;
+  final String tag, kind, model, serial, holder, site, status, notes;
+  final String? bought, warranty;
+
+  String get label => model.isEmpty ? tag : '$tag · $model';
+  bool get retired => status == 'retire';
+
+  /// Jours avant la fin de garantie (négatif : finie) ; null sans date.
+  int? warrantyDays([DateTime? now]) {
+    if (warranty == null) return null;
+    final n = now ?? DateTime.now();
+    return DateTime.parse(warranty!)
+        .difference(DateTime(n.year, n.month, n.day))
+        .inDays;
+  }
+
+  /// À surveiller : garantie finie ou qui finit dans les 30 jours (sauf matériel retiré).
+  bool get warrantyWatch {
+    final d = warrantyDays();
+    return d != null && d <= 30 && !retired;
+  }
+
+  /// Texte de recherche : numéro, modèle, utilisateur, lieu, n° de série, type.
+  String get haystack =>
+      '$tag $model $holder $site $serial ${assetKinds[kind]} ${assetStates[status]}'
+          .toLowerCase();
+}
+
+/// Fiche d'un matériel : ses interventions (tâches rattachées).
+class AssetDetail {
+  AssetDetail.fromJson(Map<String, dynamic> j)
+      : asset = Asset.fromJson(Map<String, dynamic>.from(j['asset'] as Map)),
+        tasks = _list(j['tasks'], AssetTask.fromJson);
+  final Asset asset;
+  final List<AssetTask> tasks;
+}
+
+class AssetTask {
+  AssetTask.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        title = _s(j['title']),
+        status = _s(j['status']),
+        priority = _i(j['priority']),
+        assigneeId = _i(j['assignee_id']),
+        createdAt = _s(j['created_at']),
+        doneAt = _sn(j['done_at']);
+  final int id, priority, assigneeId;
+  final String title, status, createdAt;
+  final String? doneAt;
 }
 
 class TaskStep {

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../format.dart';
 import '../models.dart';
 import '../widgets.dart';
+import 'parc.dart';
 
 /// Ouvre un formulaire : en plein écran sur téléphone, en fenêtre sur grand écran.
 Future<T?> showForm<T>(BuildContext context, String title, Widget Function(BuildContext) body) {
@@ -103,10 +104,13 @@ class _DurationFieldState extends State<DurationField> {
 
 /// Champ date avec sélecteur ; valeur au format AAAA-MM-JJ.
 class DateField extends StatelessWidget {
-  const DateField({super.key, required this.label, required this.value, required this.onChanged});
+  const DateField({super.key, required this.label, required this.value, required this.onChanged, this.yearsBack = 2});
   final String label;
   final String? value;
   final ValueChanged<String?> onChanged;
+
+  /// Jusqu'où remonter dans le sélecteur (une date d'achat peut être ancienne).
+  final int yearsBack;
   @override
   Widget build(BuildContext context) => InkWell(
         onTap: () async {
@@ -114,7 +118,7 @@ class DateField extends StatelessWidget {
           final d = await showDatePicker(
             context: context,
             initialDate: value != null ? localDay(value!) : now,
-            firstDate: DateTime(now.year - 2),
+            firstDate: DateTime(now.year - yearsBack),
             lastDate: DateTime(now.year + 5),
           );
           if (d != null) onChanged(ymd(d));
@@ -141,14 +145,15 @@ DropdownButtonFormField<int> priorityField(int value, ValueChanged<int> on) => D
 
 // ---------- Nouvelle tâche ----------
 /// Avec [template], la tâche part d'un modèle de procédure (titre, priorité, durée, étapes).
-void newTask(BuildContext context, {int? projectId, Template? template}) {
-  showForm(context, 'Nouvelle tâche', (c) => _TaskForm(projectId: projectId, template: template));
-}
+/// Avec [asset], elle concerne ce matériel du parc (« Nouvelle intervention »).
+Future<void> newTask(BuildContext context, {int? projectId, Template? template, Asset? asset}) =>
+    showForm(context, 'Nouvelle tâche', (c) => _TaskForm(projectId: projectId, template: template, asset: asset));
 
 class _TaskForm extends StatefulWidget {
-  const _TaskForm({this.projectId, this.template});
+  const _TaskForm({this.projectId, this.template, this.asset});
   final int? projectId;
   final Template? template;
+  final Asset? asset;
   @override
   State<_TaskForm> createState() => _TaskFormState();
 }
@@ -164,6 +169,7 @@ class _TaskFormState extends State<_TaskForm> {
   bool _busy = false;
   Template? _tpl;
   List<String> _steps = [];
+  late Asset? _asset = widget.asset;
 
   @override
   void initState() {
@@ -208,6 +214,7 @@ class _TaskFormState extends State<_TaskForm> {
       if (_kind == 'p') 'project_id': _project,
       if (_kind != 'q' && _steps.isNotEmpty) 'steps': _steps,
       if (_tpl != null) 'template_id': _tpl!.id,
+      if (_kind != 'q' && _asset != null) 'asset_id': _asset!.id,
     };
     final n = _kind == 'q' ? 0 : _steps.length;
     final ok = await run(context, (a) => a.post('/api/tasks', body),
@@ -284,6 +291,10 @@ class _TaskFormState extends State<_TaskForm> {
       ],
       if (_kind != 'q') DateField(label: 'Échéance', value: _due, onChanged: (v) => setState(() => _due = v)),
       _gap,
+      if (_kind != 'q') ...[
+        AssetField(value: _asset, onChanged: (v) => setState(() => _asset = v)),
+        _gap,
+      ],
       if (s.isAdmin)
         DropdownButtonFormField<int>(
           key: ValueKey('membre-$_assignee'),

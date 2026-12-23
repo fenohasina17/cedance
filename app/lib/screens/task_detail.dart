@@ -11,6 +11,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'forms.dart';
 import 'guichet.dart';
+import 'parc.dart';
 import 'templates.dart';
 
 bool get _hasCamera => !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
@@ -222,6 +223,33 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         ],
         if (t.routineId != null) const TextSpan(text: ' · se répète'),
       ])),
+      if (d.asset != null || (d.canWork && t.routineId == null))
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: d.asset != null
+                ? InputChip(
+                    avatar: Icon(assetIcon(d.asset!.kind), size: 18),
+                    label: Text([d.asset!.label, if (d.asset!.holder.isNotEmpty) d.asset!.holder].join(' · ')),
+                    tooltip: 'Voir la fiche du matériel',
+                    onPressed: () async {
+                      await openAsset(context, d.asset!.id);
+                      _load();
+                    },
+                    onDeleted: d.canWork ? () => _setAsset(null) : null,
+                    deleteButtonTooltipMessage: 'Retirer le matériel',
+                  )
+                : ActionChip(
+                    avatar: const Icon(Icons.devices_outlined, size: 18),
+                    label: const Text('Rattacher un matériel'),
+                    onPressed: () async {
+                      final a = await pickAsset(context, person: d.request?.name);
+                      if (a != null) _setAsset(a.id);
+                    },
+                  ),
+          ),
+        ),
       if (d.request != null) DemandeInfo(d.request!, canWork: d.canWork, onChanged: _load),
       if (t.description.isNotEmpty) ...[const SizedBox(height: 12), SelectableText(t.description)],
       const SizedBox(height: 16),
@@ -525,6 +553,13 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
           subtitle: Text(when(e.createdAt)),
         ),
     ]);
+  }
+
+  Future<void> _setAsset(int? id) async {
+    final t = _d!.task;
+    await run(context, (a) => a.patch('/api/tasks/${t.id}', {'asset_id': id}),
+        ok: id == null ? 'Matériel retiré de la tâche.' : 'Matériel rattaché : il apparaît dans l’historique de ses pannes.');
+    await _load();
   }
 
   void _edit(TaskDetail d) {
