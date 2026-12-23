@@ -334,6 +334,33 @@ class Tag extends StatelessWidget {
   }
 }
 
+/// Badge du délai d'une demande du guichet : neutre, ambre si bientôt dépassé,
+/// corail si dépassé, vert si tenu.
+class SlaTag extends StatelessWidget {
+  const SlaTag(this.sla, {super.key});
+  final Sla sla;
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final (text, tone) = slaBadge(sla);
+    final (fg, bg) = switch (tone) {
+      'late' => (cs.hot, cs.hotBg),
+      'soon' => (cs.warn, cs.warnBg),
+      'met' => (cs.ok, cs.surfaceContainerHighest),
+      _ => (cs.onSurfaceVariant, cs.surfaceContainerHighest),
+    };
+    return Container(
+      padding: const EdgeInsets.fromLTRB(6, 2, 8, 2),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(20)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(tone == 'late' ? Icons.timer_off_outlined : Icons.timer_outlined, size: 14, color: fg),
+        const SizedBox(width: 4),
+        Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg)),
+      ]),
+    );
+  }
+}
+
 /// Petites infos d'une tâche : priorité, échéance, durée, type…
 List<Widget> taskInfo(BuildContext context, Task t,
     {bool showWho = false, bool counts = false}) {
@@ -354,6 +381,9 @@ List<Widget> taskInfo(BuildContext context, Task t,
           style: small),
     if (s.kind(t).isNotEmpty) Text(s.kind(t), style: small),
     if (s.boot!.requestTasks.contains(t.id)) const Tag('Guichet'),
+    // Délai de la demande : seulement quand il presse ou qu'il est dépassé.
+    if (s.boot!.requestByTask[t.id]?.sla case final sla? when !t.isDone && (sla.current == 'late' || sla.current == 'soon'))
+      SlaTag(sla),
     if (t.status == 'blocked') const Tag('Bloquée', hot: true),
     if (t.help > 0) const Tag('Aide demandée', hot: true),
     if (counts && t.comments > 0) Text('${t.comments} msg', style: small),

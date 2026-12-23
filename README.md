@@ -117,6 +117,26 @@ Les demandes sont retrouvées sur le même appareil sans compte. Sur un autre ap
 - Le calcul suit les heures d'ouverture (`GUICHET_HEURES`, `GUICHET_JOURS`). Une demande arrivée la nuit est donc prévue le matin.
 - Si un technicien fixe lui-même un rendez-vous (« Fixer l’heure d’intervention » dans la fiche de la tâche), c'est cette heure qui est affichée.
 
+**Délais de traitement (SLA)** :
+
+Chaque demande a deux délais, selon sa priorité : un pour être **prise en charge**, un pour être **réglée**. Ils sont comptés en heures ouvrées depuis l'arrivée de la demande.
+
+| Priorité | Prise en charge | Réglée |
+|---|---|---|
+| Urgente | 1 h | 4 h |
+| Haute | 4 h | 1 jour |
+| Normale | 1 jour | 3 jours |
+| Basse | 2 jours | 5 jours |
+
+- La priorité est celle de la tâche. Tant que la demande n'est pas attribuée, c'est l'urgence choisie par le demandeur.
+- Dans l'onglet **Guichet**, un badge montre l'échéance (« À prendre avant 10 h », « À régler avant 14 h »). Il passe en ambre quand il reste moins d'un quart du délai, et en corail avec « Délai dépassé » ensuite. À côté du titre de chaque section, l'onglet compte les demandes en retard.
+- **« Prévue hors délai »** signale une demande que la file d'attente de son technicien ne lui permettra pas de régler à temps. Il faut la confier à quelqu'un d'autre ou l'avancer.
+- Sur le tableau et dans « Ma journée », la tâche porte le badge quand le délai presse ou qu'il est dépassé. Sa fiche donne les deux échéances et dit si elles sont tenues.
+- **Alertes** : quand un délai est dépassé, le responsable reçoit une notification (dans l'app, par e-mail et en push). Pour la résolution, le technicien la reçoit aussi. Chaque alerte n'est envoyée qu'une fois.
+- Le **rapport de la semaine** donne le pourcentage de demandes prises en charge à temps et réglées à temps. L'export CSV le reprend.
+- Une demande rouverte garde ses délais d'origine : elle compte en retard si le problème n'a pas été réglé à temps.
+- Les jours fériés ne sont pas connus : seuls `GUICHET_JOURS` et `GUICHET_HEURES` comptent.
+
 **Réglages** dans `server/.env` (voir `server/.env.example`) :
 
 | Variable | Rôle |
@@ -125,6 +145,7 @@ Les demandes sont retrouvées sur le même appareil sans compte. Sur un autre ap
 | `GUICHET_HEURES` | Heures d'ouverture, par défaut `08:00-12:00,13:00-17:00` |
 | `GUICHET_JOURS` | Jours ouvrés, par défaut `12345` (lundi à vendredi ; 0 = dimanche) |
 | `GUICHET_DOMAINES` | Domaines d'e-mail acceptés, par exemple `exemple.mg`. Vide = tous |
+| `GUICHET_DELAIS` | Délais par priorité, de l'urgente à la basse, au format `prise en charge/résolution` : par défaut `1h/4h,4h/1j,1j/3j,2j/5j`. Unités : `min`, `h`, `j` (une journée de travail) |
 | `APP_URL` | Adresse publique, utilisée dans les liens de suivi envoyés par e-mail |
 
 **Limites et protections** :

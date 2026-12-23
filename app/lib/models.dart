@@ -192,6 +192,7 @@ class Boot {
         notifs = _list(j['notifs'], Notif.fromJson),
         requests = _list(j['requests'], Demande.fromJson),
         guichetUrl = _s((j['guichet'] as Map?)?['url']),
+        delais = _list((j['guichet'] as Map?)?['delais'], Delai.fromJson),
         unread = _i(j['unread']);
   final User me;
   final bool mail, push;
@@ -208,11 +209,49 @@ class Boot {
   final List<Demande> requests;
   final String guichetUrl;
 
-  /// Tâches nées d'une demande du guichet.
-  late final Set<int> requestTasks = {
+  /// Délais de prise en charge et de résolution, de l'urgente à la basse.
+  final List<Delai> delais;
+
+  /// Demande du guichet à l'origine de chaque tâche.
+  late final Map<int, Demande> requestByTask = {
     for (final d in requests)
-      if (d.taskId != null && d.state == 'taken') d.taskId!
+      if (d.taskId != null && d.state == 'taken') d.taskId!: d
   };
+  late final Set<int> requestTasks = requestByTask.keys.toSet();
+}
+
+/// Délais d'une priorité, déjà mis en forme (« 1 h », « 1 j »).
+class Delai {
+  Delai.fromJson(Map<String, dynamic> j)
+      : priority = _i(j['priority']),
+        take = _s(j['take']),
+        fix = _s(j['fix']);
+  final int priority;
+  final String take, fix;
+}
+
+/// Où en sont les délais d'une demande ouverte.
+/// [take] et [fix] : pending (en cours), soon (bientôt dépassé), late (dépassé),
+/// met (tenu), missed (fait, mais en retard).
+class Sla {
+  Sla.fromJson(Map<String, dynamic> j)
+      : priority = _i(j['priority']),
+        takeBy = _s(j['take_by']),
+        fixBy = _s(j['fix_by']),
+        take = _s(j['take']),
+        fix = _s(j['fix']),
+        late = _b(j['late']);
+  final int priority;
+  final String takeBy, fixBy, take, fix;
+  final bool late;
+
+  static bool open(String s) => s == 'pending' || s == 'soon' || s == 'late';
+
+  /// Le délai qui compte maintenant : la prise en charge tant que personne
+  /// n'a pris la demande, puis la résolution.
+  bool get waitingTake => open(take);
+  String get current => waitingTake ? take : fix;
+  String get currentBy => waitingTake ? takeBy : fixBy;
 }
 
 class TaskDetail {
@@ -388,7 +427,10 @@ class Demande {
         manual = _b(j['manual']),
         waiting = _in(j['waiting']),
         files = _list(j['files'], DemandeFile.fromJson),
-        feedback = _list(j['feedback'], Avis.fromJson);
+        feedback = _list(j['feedback'], Avis.fromJson),
+        sla = j['sla'] is Map
+            ? Sla.fromJson(Map<String, dynamic>.from(j['sla'] as Map))
+            : null;
   final int id, urgency, reopened, defaultMinutes;
   final int? taskId, assigneeId, ahead, waiting;
   final String name,
@@ -407,6 +449,7 @@ class Demande {
   final bool manual;
   final List<DemandeFile> files;
   final List<Avis> feedback;
+  final Sla? sla;
 
   bool get toTriage => state == 'new';
 
@@ -418,6 +461,17 @@ class Demande {
   bool get awaitingReview =>
       state == 'taken' && taskStatus == 'done' && solved == null;
   Avis? get lastAvis => feedback.isEmpty ? null : feedback.last;
+
+  /// L'heure prévue dans la file tombe après le délai de résolution.
+  bool get atRisk {
+    final s = sla, e = eta == null ? null : DateTime.tryParse(eta!);
+    final by = s == null ? null : DateTime.tryParse(s.fixBy);
+    return s != null &&
+        e != null &&
+        by != null &&
+        (s.fix == 'pending' || s.fix == 'soon') &&
+        e.isAfter(by);
+  }
 }
 
 class AvisComment {
@@ -441,8 +495,15 @@ class GuichetStats {
         rated = _i(j['rated']),
         unsolved = _i(j['unsolved']),
         satisfaction = _dn(j['satisfaction']),
-        comments = _list(j['comments'], AvisComment.fromJson);
+        comments = _list(j['comments'], AvisComment.fromJson),
+        taken = _i((j['sla'] as Map?)?['taken']),
+        takenOk = _i((j['sla'] as Map?)?['taken_ok']),
+        resolvedSla = _i((j['sla'] as Map?)?['resolved']),
+        resolvedOk = _i((j['sla'] as Map?)?['resolved_ok']);
   final int received, resolved, rated, unsolved;
+
+  /// Demandes prises en charge / réglées sur la période, et combien à temps.
+  final int taken, takenOk, resolvedSla, resolvedOk;
   final double? satisfaction;
   final List<AvisComment> comments;
 }
