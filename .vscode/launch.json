@@ -1,6 +1,8 @@
 {
   // F5 lance l'application Flutter sur l'appareil choisi en bas à droite de VS Code
   // (simulateur iOS, émulateur Android, Chrome ou macOS).
+  // « Cadence (iPhone + Android) » la lance sur le simulateur iOS et l'émulateur Android en même temps :
+  // démarrez-les d'abord (un seul de chaque).
   "version": "0.2.0",
   "configurations": [
     {
@@ -9,6 +11,29 @@
       "request": "launch",
       "cwd": "app",
       "program": "lib/main.dart"
+    },
+    {
+      "name": "Cadence (iPhone)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "app",
+      "program": "lib/main.dart",
+      "deviceId": "iPhone"
+    },
+    {
+      "name": "Cadence (Android)",
+      "type": "dart",
+      "request": "launch",
+      "cwd": "app",
+      "program": "lib/main.dart",
+      "deviceId": "emulator"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Cadence (iPhone + Android)",
+      "configurations": ["Cadence (iPhone)", "Cadence (Android)"],
+      "stopAll": true
     }
   ]
 }
