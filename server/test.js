@@ -257,7 +257,15 @@ test('guichet : demande, file d’attente, heure prévue, accusé et avis', asyn
   assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
   const eve = await member(chef, 'Eve', 'eve@t.mg'), fred = await member(chef, 'Fred', 'fred@t.mg');
   const id = Object.fromEntries((await chef('GET', '/api/boot')).j.users.map((u) => [u.name, u.id]));
-  const qp = (m) => Buffer.from(m.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))), 'latin1').toString('utf8');
+  // Corps décodé selon son en-tête : nodemailer envoie un texte sans accent tel quel (7bit),
+  // et le décoder quand même en quoted-printable abîmerait un lien « #lien=A1… ».
+  const qp = (m) => {
+    const i = m.indexOf('\n\n'), enc = /^Content-Transfer-Encoding:\s*([\w-]+)/im.exec(m.slice(0, i))?.[1]?.toLowerCase();
+    if (i < 0 || !['quoted-printable', 'base64'].includes(enc)) return m;
+    const body = m.slice(i + 2), raw = enc === 'base64' ? Buffer.from(body.replace(/\s+/g, ''), 'base64')
+      : Buffer.from(body.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/g, (_, x) => String.fromCharCode(parseInt(x, 16))), 'latin1');
+    return `${m.slice(0, i)}\n\n${raw.toString('utf8')}`;
+  };
   const mailTo = (who) => mails.map(qp).filter((m) => m.includes(`To: ${who}`));
 
   const cfg = (await guest('GET', '/api/guichet/config')).j;
