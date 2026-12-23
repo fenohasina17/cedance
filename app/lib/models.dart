@@ -794,3 +794,58 @@ class GuichetStats {
   final double? satisfaction;
   final List<AvisComment> comments;
 }
+
+// ---------- Point du matin ----------
+
+class PointTask {
+  PointTask.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        title = _s(j['title']),
+        status = _s(j['status']),
+        priority = _i(j['priority']),
+        due = _sn(j['due']),
+        progress = _i(j['progress']),
+        project = _sn(j['project']);
+  final int id, priority, progress;
+  final String title, status;
+  final String? due, project;
+}
+
+/// Une demande d'aide encore ouverte : ce qui bloque la personne qui l'a faite.
+class PointHelp {
+  PointHelp.fromJson(Map<String, dynamic> j)
+      : taskId = _i(j['task_id']),
+        title = _s(j['title']),
+        toName = _s(j['to_name']),
+        accepted = _s(j['status']) == 'accepted';
+  final int taskId;
+  final String title, toName;
+  final bool accepted;
+}
+
+class PointMember {
+  PointMember.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        name = _s(j['name']),
+        spent = _i(j['spent']),
+        done = _list(j['done'], PointTask.fromJson),
+        today = _list(j['today'], PointTask.fromJson),
+        blocked = _list(j['blocked'], PointTask.fromJson),
+        help = _list(j['help'], PointHelp.fromJson);
+  final int id, spent;
+  final String name;
+  final List<PointTask> done, today, blocked;
+  final List<PointHelp> help;
+}
+
+/// Résumé du point du matin : depuis le dernier jour de bureau ([since]), aujourd'hui, ce qui bloque.
+class Point {
+  Point.fromJson(Map<String, dynamic> j)
+      : date = _s(j['date']),
+        since = _s(j['since']),
+        triage = _i(j['triage']),
+        members = _list(j['members'], PointMember.fromJson);
+  final String date, since;
+  final int triage;
+  final List<PointMember> members;
+}

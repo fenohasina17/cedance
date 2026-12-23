@@ -10,7 +10,7 @@ import nodemailer from 'nodemailer';
 import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, startSmtp } from './supervision.js';
 import { findSecrets, maskSecrets, secretPreview, secretFile, textLike, SECRET_LABELS } from './secrets.js';
-import { officeOf, isOffice, officeLabel, onCallAt, onCallUntil, schedule, startFor, rotationBetween, swapRange, timeText } from './astreinte.js';
+import { lastWorkday, officeOf, isOffice, officeLabel, onCallAt, onCallUntil, schedule, startFor, rotationBetween, swapRange, timeText } from './astreinte.js';
 
 const env = process.env;
 const PORT = Number(env.PORT || 3000);
@@ -1356,6 +1356,26 @@ on('DELETE', '/api/astreinte/remplacements/(\\d+)', ({ user, p }) => {
   }
   announceOnCall();
   return oncallView();
+});
+
+// ---------- Point du matin : hier, aujourd'hui, ce qui bloque ----------
+// Pour chaque membre : ce qu'il a terminé depuis le dernier jour de bureau (le vendredi, un lundi), ce qu'il
+// fait aujourd'hui (en cours, ou à faire pour aujourd'hui ou en retard), ce qui le bloque (bloquée, aide demandée).
+on('GET', '/api/point', () => {
+  const since = lastWorkday(new Date(), OFFICE.days), a = since.toISOString(), day = today();
+  const tasks = (where, ...p) => all(`SELECT t.id, t.title, t.status, t.priority, t.due, t.progress, t.done_at, p.name project
+    FROM tasks t LEFT JOIN projects p ON p.id=t.project_id WHERE ${where}`, ...p);
+  const members = all('SELECT id, name FROM users WHERE active=1 ORDER BY name').map((u) => ({
+    id: u.id, name: u.name,
+    done: tasks("t.assignee_id=? AND t.status='done' AND t.done_at>=? ORDER BY t.done_at", u.id, a),
+    spent: Math.round(get('SELECT COALESCE(SUM(seconds),0) n FROM times WHERE user_id=? AND ended_at IS NOT NULL AND started_at>=?', u.id, a).n / 60),
+    today: tasks(`t.assignee_id=? AND (t.status='doing' OR (t.status='todo' AND t.due IS NOT NULL AND t.due<=?))
+      ORDER BY t.status='doing' DESC, t.priority DESC, t.due, t.id`, u.id, day),
+    blocked: tasks("t.assignee_id=? AND t.status='blocked' ORDER BY t.priority DESC, t.id", u.id),
+    help: all(`SELECT h.task_id, t.title, h.to_id, x.name to_name, h.status FROM help h JOIN tasks t ON t.id=h.task_id JOIN users x ON x.id=h.to_id
+      WHERE h.from_id=? AND h.status IN('open','accepted') AND t.status<>'done' ORDER BY h.id`, u.id),
+  }));
+  return { date: day, since: today(since), triage: get("SELECT COUNT(*) n FROM requests WHERE state='new'").n, members };
 });
 
 // ---------- Supervision : une alerte crée une tâche urgente ----------

@@ -7,7 +7,7 @@ import http from 'node:http'; import crypto from 'node:crypto';
 import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, priorityOf } from './supervision.js';
 import { findSecrets, maskSecrets, secretPreview, secretFile } from './secrets.js';
-import { officeOf, isOffice, officeLabel, shiftStart, startFor, onCallAt, onCallUntil, schedule, rotationBetween, swapRange, timeText } from './astreinte.js';
+import { lastWorkday, officeOf, isOffice, officeLabel, shiftStart, startFor, onCallAt, onCallUntil, schedule, rotationBetween, swapRange, timeText } from './astreinte.js';
 import nodemailer from 'nodemailer';
 
 // Heures de bureau du serveur de test : un seul jour, dans trois jours (heure de Madagascar, UTC+3).
@@ -1113,4 +1113,60 @@ test('tâches en cours : au-delà de 3 par personne, la réponse prévient, sans
   r = await chef('PATCH', `/api/tasks/${t1}`, { status: 'doing' });
   assert.deepEqual(r.j.wip, { user_id: noaId, name: 'Noa', count: 4, limit: 3 });
   for (const t of [t1, t2, t3, t4, t5]) await chef('DELETE', `/api/tasks/${t}`);
+});
+
+test('point du matin : le dernier jour de bureau', () => {
+  const day = (d, h = 0) => new Date(2026, 11, d, h).getTime();
+  assert.equal(lastWorkday(new Date(2026, 11, 23, 9), '12345').getTime(), day(22), 'mercredi : mardi');
+  assert.equal(lastWorkday(new Date(2026, 11, 21, 9), '12345').getTime(), day(18), 'lundi : le vendredi');
+  assert.equal(lastWorkday(new Date(2026, 11, 27, 9), '12345').getTime(), day(25), 'dimanche : le vendredi');
+  assert.equal(lastWorkday(new Date(2026, 11, 21, 9), '1').getTime(), day(14), 'un seul jour : la semaine d’avant');
+  assert.equal(lastWorkday(new Date(2026, 11, 21, 9), '0123456').getTime(), day(20));
+  assert.equal(lastWorkday(new Date(2026, 11, 21, 9), '').getTime(), day(20), 'sans jour de bureau : la veille');
+});
+
+test('point du matin : hier, aujourd’hui et ce qui bloque, pour chaque membre', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const tsiry = await member(chef, 'Tsiry', 'tsiry@t.mg');
+  const haja = await member(chef, 'Haja', 'haja@t.mg');
+  const hajaId = (await haja('GET', '/api/boot')).j.me.id;
+  const day = (n) => new Date(Date.now() + 3 * 36e5 + n * 864e5).toISOString().slice(0, 10); // Madagascar
+  const mk = async (title, extra = {}) => (await tsiry('POST', '/api/tasks', { title, ...extra })).j.id;
+  const fw = await mk('Mise à jour du pare-feu');
+  await tsiry('PATCH', `/api/tasks/${fw}`, { status: 'done' });
+  const cab = await mk('Câblage étage 2', { priority: 1 });
+  await tsiry('PATCH', `/api/tasks/${cab}`, { status: 'doing' });
+  await tsiry('POST', `/api/tasks/${cab}/time`, { minutes: 45 });
+  const toner = await mk('Commande de toners', { due: day(0), priority: 3 });
+  const late = await mk('Relancer le fournisseur', { due: day(-2) });
+  await mk('Licence Office', { due: day(1) });
+  await mk('Ranger la salle serveur');
+  const mail = await mk('Migration de la messagerie');
+  await tsiry('PATCH', `/api/tasks/${mail}`, { status: 'blocked' });
+  const rh = await mk('Imprimante RH');
+  await tsiry('POST', `/api/tasks/${rh}/help`, { message: 'Le pilote ne s’installe pas', to: [hajaId] });
+
+  // Tout le monde peut l'ouvrir. « Hier » : depuis le dernier jour de bureau (ici, le seul jour de bureau, il y a 4 jours).
+  const p = (await tsiry('GET', '/api/point')).j;
+  assert.equal(p.date, day(0));
+  assert.equal(p.since, day(-4));
+  assert.equal(typeof p.triage, 'number');
+  const t = p.members.find((m) => m.name === 'Tsiry'), h = p.members.find((m) => m.name === 'Haja');
+  assert.deepEqual(t.done.map((x) => x.title), ['Mise à jour du pare-feu']);
+  assert.equal(t.spent, 45);
+  // Aujourd'hui : en cours d'abord, puis à faire pour aujourd'hui ou en retard ; ni demain ni sans échéance.
+  assert.deepEqual(t.today.map((x) => x.id), [cab, toner, late]);
+  assert.deepEqual(t.today.map((x) => [x.status, x.due]), [['doing', null], ['todo', day(0)], ['todo', day(-2)]]);
+  assert.deepEqual(t.blocked.map((x) => x.title), ['Migration de la messagerie']);
+  assert.deepEqual(t.help, [{ task_id: rh, title: 'Imprimante RH', to_id: hajaId, to_name: 'Haja', status: 'open' }]);
+  assert.deepEqual([h.done, h.today, h.blocked, h.help, h.spent], [[], [], [], [], 0]);
+  // Une aide acceptée bloque encore ; une tâche terminée, plus.
+  await haja('PATCH', `/api/help/${(await tsiry('GET', `/api/tasks/${rh}`)).j.help[0].id}`, { status: 'accepted' });
+  assert.equal((await tsiry('GET', '/api/point')).j.members.find((m) => m.name === 'Tsiry').help[0].status, 'accepted');
+  await tsiry('PATCH', `/api/tasks/${rh}`, { status: 'done' });
+  assert.deepEqual((await tsiry('GET', '/api/point')).j.members.find((m) => m.name === 'Tsiry').help, []);
+  // Un membre désactivé n'y est plus.
+  await chef('PATCH', `/api/users/${hajaId}`, { active: false });
+  assert.ok(!(await chef('GET', '/api/point')).j.members.some((m) => m.name === 'Haja'));
 });

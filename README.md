@@ -111,6 +111,17 @@ Finir avant de commencer : une personne qui mène trois tâches à la fois les t
 - **En commençant une tâche de trop**, un message le dit tout de suite. Une tâche commence quand on la déplace sur « En cours », qu'on lance son chronomètre, qu'on coche une de ses étapes ou qu'on règle son avancement. Si le responsable confie une tâche en cours à quelqu'un, c'est la charge de la personne qui la reçoit qui compte.
 - **Réglage** : `LIMITE_EN_COURS` dans `server/.env` (3 par défaut, `0` pour ne pas avoir de limite).
 
+## Point du matin
+
+Un point de 10 minutes chaque matin, debout devant le tableau : chacun dit ce qu'il a fait, ce qu'il fait aujourd'hui et ce qui le bloque. Équipe › Point du matin affiche le résumé à lire ensemble.
+
+- **Pour chaque membre**, trois parties :
+  - **Hier** : les tâches terminées, et le temps passé. Le lundi, c'est « Depuis vendredi » : la partie couvre depuis le dernier jour de bureau.
+  - **Aujourd'hui** : les tâches en cours, puis celles à faire pour aujourd'hui ou en retard.
+  - **Ce qui bloque** : les tâches bloquées, et les demandes d'aide encore ouvertes (« aide demandée à Lova »).
+- **Les demandes du guichet à trier** sont rappelées en haut : le point est le bon moment pour les répartir.
+- Toucher une tâche ouvre sa fiche. Les jours de bureau sont ceux de l'astreinte (`BUREAU_JOURS`, sinon ceux du guichet).
+
 ## Guichet des demandes
 
 Les collègues hors de l'équipe IT ouvrent `https://<votre serveur>/guichet` (le lien se copie depuis l'onglet **Guichet** de l'application). Ils n'ont pas de compte.
