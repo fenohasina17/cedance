@@ -822,6 +822,62 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Tableau : alerte quand un membre a plus de 3 tâches en cours, et message en en commençant une de trop', (tester) async {
+    tester.view.physicalSize = const Size(768, 1024);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final rado = [for (var i = 1; i <= 4; i++) {...task(10 + i, 'Câblage salle $i', status: 'doing'), 'assignee_id': 2}];
+    final mine = [task(21, 'Serveur ERP', status: 'doing'), task(22, 'Sauvegarde NAS', status: 'doing'), task(23, 'Licence antivirus')];
+    final s = await _guichetState(tasks: [...rado, ...mine], wip: 3);
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method == 'PATCH') sent.add('${r.url.path} ${r.body}');
+      return switch (r.url.path) {
+        '/api/tasks/23' when r.method == 'PATCH' => {'ok': true, 'task': 23, 'wip': {'user_id': 1, 'name': 'Hery Ra', 'count': 3 + 1, 'limit': 3}},
+        '/api/tasks/23' => {'task': task(23, 'Licence antivirus'), 'can': {'own': true, 'work': true, 'help': true}, 'spent': 0},
+        '/api/boot' => null,
+        _ => {'ok': true},
+      };
+    });
+    Shell.tab.value = 1;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+
+    // Rado en a 4 pour une limite de 3 : l'alerte le nomme ; Hery, avec 2, n'y est pas.
+    expect(find.text('Trop de tâches en cours'), findsOneWidget);
+    expect(find.textContaining('Limite : 3 par personne.'), findsOneWidget);
+    expect(find.text('Rado · 4 en cours'), findsOneWidget);
+    expect(find.textContaining('Vous ·'), findsNothing);
+    // Toucher son nom montre ses tâches.
+    await tester.tap(find.text('Rado · 4 en cours'));
+    await tester.pumpAndSettle();
+    expect(s.filterWho, '2');
+    expect(find.text('Serveur ERP'), findsNothing);
+    expect(find.text('Câblage salle 1'), findsOneWidget);
+    s.setFilter('who', '');
+    await tester.pump();
+
+    // Commencer une tâche de trop : le serveur le dit, l'application le répète, sans bloquer.
+    openTask(tester.element(find.byType(Shell)), 23);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('En cours').last);
+    await tester.pumpAndSettle();
+    expect(sent.last, '/api/tasks/23 {"status":"doing"}');
+    expect(find.text('Vous avez maintenant 4 tâches en cours, pour une limite de 3. Terminez-en une avant d’en commencer une autre.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Tableau : pas de limite, pas d’alerte', (tester) async {
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState(tasks: [for (var i = 1; i <= 5; i++) task(i, 'Tâche $i', status: 'doing')]);
+    Shell.tab.value = 1;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    expect(find.text('Tâche 1'), findsOneWidget);
+    expect(find.text('Trop de tâches en cours'), findsNothing);
+  });
+
   testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {
     tester.view.physicalSize = const Size(768, 1024);
     tester.view.devicePixelRatio = 1;
@@ -882,7 +938,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -935,6 +991,7 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [],
     'mail': true,
     'push': false,
     'maxFile': 1048576,
+    'wip': wip,
     'today': today,
     'users': [
       {

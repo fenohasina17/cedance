@@ -98,6 +98,14 @@ Ces tests tournent aussi automatiquement sur GitHub (Actions, workflow [`.github
 - **Connexion conservée** : le jeton de session est stocké sur l'appareil (préférences locales) pendant 30 jours. « Se déconnecter » l'efface.
 - **Adresse HTTP** : en production, utilisez l'adresse HTTPS du serveur. Le `http://` n'est autorisé que dans les versions de développement (Android : `http://10.0.2.2:3000` depuis l'émulateur ; iOS : `http://localhost:3000` depuis le simulateur).
 
+## Limite de tâches en cours
+
+Finir avant de commencer : une personne qui mène trois tâches à la fois les termine toutes plus tard. Cadence prévient au-delà de 3 tâches « En cours » par personne, sans rien bloquer.
+
+- **Sur le tableau**, une alerte « Trop de tâches en cours » nomme les personnes au-dessus de la limite, avec leur nombre de tâches. Toucher un nom affiche ses tâches : on voit ce qui peut être terminé, ou remis « À faire ».
+- **En commençant une tâche de trop**, un message le dit tout de suite. Une tâche commence quand on la déplace sur « En cours », qu'on lance son chronomètre, qu'on coche une de ses étapes ou qu'on règle son avancement. Si le responsable confie une tâche en cours à quelqu'un, c'est la charge de la personne qui la reçoit qui compte.
+- **Réglage** : `LIMITE_EN_COURS` dans `server/.env` (3 par défaut, `0` pour ne pas avoir de limite).
+
 ## Guichet des demandes
 
 Les collègues hors de l'équipe IT ouvrent `https://<votre serveur>/guichet` (le lien se copie depuis l'onglet **Guichet** de l'application). Ils n'ont pas de compte.
