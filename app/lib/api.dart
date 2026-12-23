@@ -16,11 +16,12 @@ class ApiException implements Exception {
 /// Client de l'API « Tâches d'équipe ». L'authentification passe par un jeton
 /// Bearer, renvoyé par /api/login.
 class Api {
-  Api(this.baseUrl, {this.token});
+  /// [client] : un faux client HTTP pour les tests.
+  Api(this.baseUrl, {this.token, http.Client? client}) : _http = client ?? http.Client();
 
   final String baseUrl;
   String? token;
-  final http.Client _http = http.Client();
+  final http.Client _http;
 
   /// Appelé quand le serveur répond 401 (session expirée ou compte désactivé).
   void Function()? onUnauthorized;

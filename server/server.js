@@ -74,6 +74,13 @@ CREATE INDEX IF NOT EXISTS times_start ON times(started_at);
 CREATE TABLE IF NOT EXISTS devices(
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   platform TEXT NOT NULL, created_at TEXT NOT NULL);
+-- Parc informatique : un équipement par ligne ; les tâches s'y rattachent (tasks.asset_id).
+CREATE TABLE IF NOT EXISTS assets(
+  id INTEGER PRIMARY KEY, tag TEXT NOT NULL UNIQUE COLLATE NOCASE, kind TEXT NOT NULL DEFAULT 'poste',
+  model TEXT NOT NULL DEFAULT '', serial TEXT NOT NULL DEFAULT '', holder TEXT NOT NULL DEFAULT '',
+  site TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'service', bought TEXT, warranty TEXT,
+  notes TEXT NOT NULL DEFAULT '', warranty_alert INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 -- Modèles de procédures : une tâche type et ses étapes (liste JSON de titres).
 CREATE TABLE IF NOT EXISTS templates(
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -106,6 +113,8 @@ function addColumn(table, col, def) {
 }
 addColumn('requests', 'taken_at', 'TEXT');
 addColumn('requests', 'sla_alert', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('tasks', 'asset_id', 'INTEGER REFERENCES assets(id) ON DELETE SET NULL');
+db.exec('CREATE INDEX IF NOT EXISTS tasks_asset ON tasks(asset_id)');
 db.exec('UPDATE requests SET taken_at=(SELECT created_at FROM tasks WHERE tasks.id=requests.task_id) WHERE taken_at IS NULL AND task_id IS NOT NULL');
 const cache = new Map();
 const q = (sql) => cache.get(sql) || (cache.set(sql, db.prepare(sql)), cache.get(sql));
@@ -273,6 +282,7 @@ function tick() {
     run('DELETE FROM sessions WHERE expires<?', Date.now());
     run('DELETE FROM guest_links WHERE expires<?', Date.now());
     if (slaAlerts()) broadcast();
+    if (warrantyAlerts()) broadcast();
     backup();
   } catch (e) { console.error('Tâche périodique :', e); }
 }
@@ -363,6 +373,7 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
     times: all('SELECT * FROM times WHERE task_id=? ORDER BY id DESC LIMIT 100', t.id),
     spent: get('SELECT COALESCE(SUM(seconds),0) n FROM times WHERE task_id=? AND ended_at IS NOT NULL', t.id).n,
     request: (() => { const r = get('SELECT * FROM requests WHERE task_id=?', t.id); return r ? teamView(r, queues(), []) : null; })(),
+    asset: t.asset_id ? get('SELECT id,tag,kind,model,serial,holder,site,status,warranty FROM assets WHERE id=?', t.asset_id) : null,
   };
 });
 
@@ -521,11 +532,16 @@ function report(url) {
   return { from, to, totals: sum(tasks), members, tasks, guichet };
 }
 on('GET', '/api/report', ({ url }) => report(url));
+// Cellule CSV pour Excel (séparateur « ; ») ; une formule en tête de cellule est neutralisée par une apostrophe.
+const cell = (v) => { const s = String(v ?? ''); return /[;"\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : s; };
+const sendCsv = (res, name, lines) => {
+  res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': `attachment; filename="${name}"` });
+  res.end(`\ufeff${lines.map((l) => l.map(cell).join(';')).join('\r\n')}\r\n`);
+};
 on('GET', '/api/report\\.csv', ({ url, res }) => {
   const r = report(url);
   const name = (id) => get('SELECT name FROM users WHERE id=?', id)?.name || '';
   const h = (m) => (m / 60).toFixed(2).replace('.', ',');
-  const cell = (v) => { const s = String(v ?? ''); return /[;"\n\r]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : s; };
   const lines = [['Tâche', 'Type', 'Projet', 'Assignée à', 'Statut', 'Terminée le', 'Prévu (h)', 'Passé (h)', 'En retard']];
   for (const t of r.tasks) {
     lines.push([t.title, t.kind === 'build' ? 'Build' : 'Run', t.project || '', name(t.assignee_id), STATUS[t.status],
@@ -541,10 +557,7 @@ on('GET', '/api/report\\.csv', ({ url, res }) => {
   ['', g.received, g.resolved, g.rated, sat(g.satisfaction), g.unsolved, g.sla.taken, g.sla.taken_ok, g.sla.resolved, g.sla.resolved_ok]);
   lines.push([], ['Membre', 'Avis reçus', 'Satisfaction moyenne (/5)']);
   for (const m of r.members.filter((x) => x.rated)) lines.push([m.name, m.rated, sat(m.satisfaction)]);
-  const csv = `\ufeff${lines.map((l) => l.map(cell).join(';')).join('\r\n')}\r\n`;
-  res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store',
-    'Content-Disposition': `attachment; filename="rapport-${r.from}-au-${r.to}.csv"` });
-  res.end(csv);
+  sendCsv(res, `rapport-${r.from}-au-${r.to}.csv`, lines);
 });
 
 // ---------- Appareils (notifications push) ----------
@@ -905,11 +918,13 @@ on('POST', '/api/tasks', ({ user, body }) => tx(() => {
     notify([a.id], user, null, `${user.name} vous a confié une tâche quotidienne : ${title}`);
     return { ok: true };
   }
-  const id = Number(run(`INSERT INTO tasks(title,description,project_id,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?)`, title, desc, project(body.project_id), a.id, user.id, prio, min, date(body.due), now(), now()).lastInsertRowid);
+  const gear = assetRef(body.asset_id);
+  const id = Number(run(`INSERT INTO tasks(title,description,project_id,assignee_id,creator_id,priority,minutes,due,asset_id,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?)`, title, desc, project(body.project_id), a.id, user.id, prio, min, date(body.due), gear?.id ?? null, now(), now()).lastInsertRowid);
   steps.forEach((x, i) => run('INSERT INTO steps(task_id,title,position,created_at) VALUES(?,?,?,?)', id, x, i + 1, now()));
   const model = body.template_id ? get('SELECT title FROM templates WHERE id=?', Number(body.template_id))?.title : null;
   log(id, user, model ? `a créé la tâche à partir du modèle « ${model} »` : 'a créé la tâche');
+  if (gear) log(id, user, `a rattaché le matériel ${gear.tag}`);
   notify([a.id], user, id, `${user.name} vous a assigné : ${title}`, desc);
   return { id, task: id };
 }));
@@ -928,6 +943,7 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
     if ('due' in body && !t.routine_id) n.due = date(body.due);
     if ('assignee_id' in body && Number(body.assignee_id) !== t.assignee_id) n.assignee_id = assigneeFor(user, body.assignee_id).id;
   }
+  if ('asset_id' in body) n.asset_id = assetRef(body.asset_id)?.id ?? null;
   if ('progress' in body) {
     n.progress = int(body.progress, 'Avancement', 0, 100);
     if (n.progress === 100) n.status = 'done';
@@ -950,8 +966,9 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
   if (n.minutes !== t.minutes) log(t.id, user, 'a changé la durée prévue');
   if (n.title !== t.title || n.description !== t.description) log(t.id, user, 'a modifié le titre ou la description');
   if (n.project_id !== t.project_id) log(t.id, user, 'a changé le projet');
-  run(`UPDATE tasks SET title=?,description=?,project_id=?,assignee_id=?,priority=?,status=?,progress=?,minutes=?,due=?,updated_at=?,done_at=? WHERE id=?`,
-    n.title, n.description, n.project_id, n.assignee_id, n.priority, n.status, n.progress, n.minutes, n.due, now(), n.done_at, t.id);
+  if (n.asset_id !== t.asset_id) log(t.id, user, n.asset_id ? `a rattaché le matériel ${asset(n.asset_id).tag}` : 'a retiré le matériel');
+  run(`UPDATE tasks SET title=?,description=?,project_id=?,assignee_id=?,priority=?,status=?,progress=?,minutes=?,due=?,asset_id=?,updated_at=?,done_at=? WHERE id=?`,
+    n.title, n.description, n.project_id, n.assignee_id, n.priority, n.status, n.progress, n.minutes, n.due, n.asset_id, now(), n.done_at, t.id);
   if (n.assignee_id !== t.assignee_id) notify([n.assignee_id], user, t.id, `${user.name} vous a assigné : ${n.title}`, n.description);
   if (n.status !== t.status && (n.status === 'done' || n.status === 'blocked') && !t.routine_id) {
     notify([t.creator_id, n.assignee_id], user, t.id, `${user.name} a marqué « ${n.title} » comme ${STATUS[n.status].toLowerCase()}`);
@@ -1078,6 +1095,183 @@ on('PATCH', '/api/projects/(\\d+)', ({ user, p, body }) => {
     'due' in body ? date(body.due) : x.due, 'archived' in body ? (body.archived ? 1 : 0) : x.archived, x.id);
   return { ok: true };
 });
+// ---------- Parc informatique ----------
+// Postes, imprimantes, caisses, switchs, onduleurs… avec le lieu, le numéro de série et la fin de garantie.
+// Les tâches s'y rattachent : la fiche d'un matériel montre l'historique de ses pannes.
+// Chaque membre ajoute et modifie le matériel ; seul le responsable le supprime.
+const KINDS = { poste: 'Poste fixe', portable: 'Portable', ecran: 'Écran', imprimante: 'Imprimante', caisse: 'Caisse',
+  reseau: 'Réseau', onduleur: 'Onduleur', serveur: 'Serveur', telephone: 'Téléphone', autre: 'Autre' };
+const STATES = { service: 'En service', stock: 'En stock', reparation: 'En réparation', retire: 'Retiré' };
+const plain = (v) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const frDay = (d) => (d ? d.split('-').reverse().join('/') : '');
+// Date « AAAA-MM-JJ » ou « JJ/MM/AAAA » (Excel) ; null si vide.
+const day = (v, label) => {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s), y, mo, d;
+  if (m) [, y, mo, d] = m;
+  else if ((m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/.exec(s))) [, d, mo, y] = m;
+  else throw new Err(400, `${label} : date « ${s} » non comprise (JJ/MM/AAAA).`);
+  if (y.length === 2) y = `20${y}`;
+  const iso = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`, t = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(t.getTime()) || t.toISOString().slice(0, 10) !== iso) throw new Err(400, `${label} : date « ${s} » non valide.`);
+  return iso;
+};
+const choice = (v, list, label, dflt) => {
+  const k = v === undefined || v === null || v === '' ? dflt : v;
+  if (!Object.hasOwn(list, k)) throw new Err(400, `${label} non valide.`);
+  return k;
+};
+const assetFields = (b) => ({
+  tag: text(b.tag, 'Numéro d’inventaire', 40, true), kind: choice(b.kind, KINDS, 'Type de matériel', 'poste'),
+  model: text(b.model, 'Modèle', 200), serial: text(b.serial, 'Numéro de série', 100), holder: text(b.holder, 'Utilisateur', 200),
+  site: text(b.site, 'Lieu', 200), status: choice(b.status, STATES, 'État', 'service'),
+  bought: day(b.bought, 'Date d’achat'), warranty: day(b.warranty, 'Fin de garantie'), notes: text(b.notes, 'Notes', 5000),
+});
+const asset = (id) => get('SELECT * FROM assets WHERE id=?', Number(id)) || (() => { throw new Err(404, 'Ce matériel n’existe plus.'); })();
+const assetRef = (id) => (id === undefined || id === null || id === '' ? null : asset(id));
+const tagFree = (tag, id = 0) => {
+  const o = get('SELECT tag, model FROM assets WHERE tag=? COLLATE NOCASE AND id<>?', tag, id);
+  if (o) throw new Err(400, `Le numéro ${o.tag} est déjà utilisé${o.model ? ` (${o.model})` : ''}.`);
+};
+const ASSET_COLS = ['tag', 'kind', 'model', 'serial', 'holder', 'site', 'status', 'bought', 'warranty', 'notes'];
+function assetSave(f, id = null, old = null) {
+  // Garantie changée : l'alerte pourra repartir.
+  const alert = old && old.warranty === f.warranty ? old.warranty_alert : 0;
+  if (id) {
+    run(`UPDATE assets SET ${ASSET_COLS.map((c) => `${c}=?`).join(',')}, warranty_alert=?, updated_at=? WHERE id=?`,
+      ...ASSET_COLS.map((c) => f[c]), alert, now(), id);
+    return id;
+  }
+  return Number(run(`INSERT INTO assets(${ASSET_COLS.join(',')},warranty_alert,created_at,updated_at) VALUES(${ASSET_COLS.map(() => '?').join(',')},0,?,?)`,
+    ...ASSET_COLS.map((c) => f[c]), now(), now()).lastInsertRowid);
+}
+const ASSET_LIST = `SELECT a.*, (SELECT COUNT(*) FROM tasks t WHERE t.asset_id=a.id) tasks,
+  (SELECT COUNT(*) FROM tasks t WHERE t.asset_id=a.id AND t.status<>'done') open,
+  (SELECT MAX(t.created_at) FROM tasks t WHERE t.asset_id=a.id) last_task FROM assets a`;
+// PC-2 avant PC-10.
+const byTag = (l) => l.sort((a, b) => a.tag.localeCompare(b.tag, 'fr', { numeric: true, sensitivity: 'base' }));
+
+on('GET', '/api/assets', () => ({ assets: byTag(all(ASSET_LIST)) }));
+on('GET', '/api/assets/(\\d+)', ({ p }) => {
+  const a = asset(p[0]);
+  return {
+    asset: get(`${ASSET_LIST} WHERE a.id=?`, a.id),
+    tasks: all('SELECT id,title,status,priority,assignee_id,created_at,done_at FROM tasks WHERE asset_id=? ORDER BY created_at DESC, id DESC LIMIT 200', a.id),
+  };
+});
+on('POST', '/api/assets', ({ body }) => {
+  const f = assetFields(body);
+  tagFree(f.tag);
+  return { ok: true, id: assetSave(f) };
+});
+on('PATCH', '/api/assets/(\\d+)', ({ p, body }) => {
+  const a = asset(p[0]), f = assetFields({ ...a, ...body });
+  tagFree(f.tag, a.id);
+  assetSave(f, a.id, a);
+  return { ok: true };
+});
+on('DELETE', '/api/assets/(\\d+)', ({ user, p }) => tx(() => {
+  if (!isAdmin(user)) deny('Seul le responsable peut supprimer un matériel. Vous pouvez le marquer « Retiré ».');
+  const a = asset(p[0]);
+  run('UPDATE tasks SET asset_id=NULL WHERE asset_id=?', a.id); // les tâches restent
+  run('DELETE FROM assets WHERE id=?', a.id);
+  return { ok: true };
+}));
+
+// Export pour Excel ; le même fichier, modifié, se réimporte.
+const CSV_HEAD = ['Numéro', 'Type', 'Modèle', 'N° de série', 'Utilisateur', 'Lieu', 'État', 'Achat', 'Fin de garantie', 'Interventions', 'Notes'];
+on('GET', '/api/assets\\.csv', ({ res }) => {
+  const lines = [CSV_HEAD];
+  for (const a of byTag(all(ASSET_LIST))) {
+    lines.push([a.tag, KINDS[a.kind], a.model, a.serial, a.holder, a.site, STATES[a.status], frDay(a.bought), frDay(a.warranty), a.tasks, a.notes]);
+  }
+  sendCsv(res, `parc-${today()}.csv`, lines);
+});
+
+// Lecture d'un CSV (« ; », « , » ou tabulation ; guillemets doublés), sans dépendance.
+function parseCsv(src) {
+  const str = src.replace(/^\ufeff/, '');
+  const first = str.split(/\r?\n/, 1)[0];
+  const sep = [';', '\t', ','].map((c) => [c, first.split(c).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = [];
+  let row = [], f = '', q = false;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (q) {
+      if (c === '"' && str[i + 1] === '"') { f += '"'; i++; } else if (c === '"') q = false; else f += c;
+    } else if (c === '"' && f === '') q = true;
+    else if (c === sep) { row.push(f); f = ''; } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && str[i + 1] === '\n') i++;
+      row.push(f); rows.push(row); row = []; f = '';
+    } else f += c;
+  }
+  if (f !== '' || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+// En-têtes reconnus, y compris ceux d'un fichier Excel déjà tenu à la main.
+const HEADS = [['serial', /serie|serial|^s\/?n$/], ['tag', /inventaire|^numero$|^n°$|^no$|^num$|^tag$|^ref/], ['kind', /^type|categorie|famille/],
+  ['model', /modele|^marque|designation|libelle|^materiel/], ['holder', /utilisateur|attribue|affecte|detenteur|proprietaire|employe/],
+  ['site', /lieu|site|emplacement|magasin|bureau|localisation/], ['status', /^etat|statut|status/],
+  ['bought', /achat|acquisition|mise en service/], ['warranty', /garantie|warranty/], ['notes', /note|remarque|commentaire/]];
+const KIND_WORDS = [['portable', /portable|laptop|notebook/], ['ecran', /ecran|moniteur|monitor/], ['imprimante', /imprim|printer|copieur|scanner/],
+  ['caisse', /caisse|tpv|point de vente/], ['reseau', /reseau|switch|routeur|router|borne|wifi|pare-feu|firewall/], ['onduleur', /onduleur|^ups/],
+  ['serveur', /serveur|server|^nas/], ['telephone', /telephone|phone|mobile|tablette/], ['poste', /poste|^pc|ordinateur|desktop|unite centrale/]];
+const kindOf = (v) => {
+  const s = plain(v);
+  if (!s) return 'poste';
+  return Object.keys(KINDS).find((k) => k === s || plain(KINDS[k]) === s) || KIND_WORDS.find(([, re]) => re.test(s))?.[0] || 'autre';
+};
+const stateOf = (v) => {
+  const s = plain(v);
+  if (/stock/.test(s)) return 'stock';
+  if (/repar|panne|sav/.test(s)) return 'reparation';
+  if (/retir|hors service|reform|rebut|vendu|perdu|vole/.test(s)) return 'retire';
+  return 'service';
+};
+on('POST', '/api/assets/import', ({ body }) => tx(() => {
+  const src = typeof body.csv === 'string' ? body.csv : '';
+  const rows = parseCsv(src).filter((r) => r.some((c) => c.trim()));
+  if (rows.length < 2) throw new Err(400, 'Le fichier est vide : il faut une ligne d’en-têtes, puis une ligne par matériel.');
+  if (rows.length > 5001) throw new Err(400, '5 000 matériels au plus par import.');
+  const cols = rows[0].map((h) => HEADS.find(([, re]) => re.test(plain(h)))?.[0] ?? null);
+  if (!cols.includes('tag')) throw new Err(400, 'Colonne « Numéro » (numéro d’inventaire) introuvable dans la première ligne.');
+  const out = { ok: true, added: 0, updated: 0, skipped: [] };
+  rows.slice(1).forEach((r, k) => {
+    const v = {};
+    // Une apostrophe ajoutée par l'export devant = + - @ est retirée.
+    cols.forEach((c, i) => { if (c && !(c in v)) v[c] = (r[i] ?? '').trim().replace(/^'([=+\-@])/, '$1'); });
+    if ('kind' in v) v.kind = kindOf(v.kind);
+    if ('status' in v) v.status = stateOf(v.status);
+    try {
+      if (!v.tag) throw new Err(400, 'numéro manquant');
+      const old = get('SELECT * FROM assets WHERE tag=? COLLATE NOCASE', v.tag);
+      const f = assetFields(old ? { ...old, ...v, tag: old.tag } : v);
+      assetSave(f, old?.id, old);
+      out[old ? 'updated' : 'added']++;
+    } catch (e) {
+      if (!(e instanceof Err)) throw e;
+      if (out.skipped.length < 50) out.skipped.push({ line: k + 2, reason: e.message });
+      else out.more = (out.more || 0) + 1;
+    }
+  });
+  return out;
+}));
+
+// Une seule alerte par garantie, 30 jours avant sa fin, regroupée pour le responsable (sauf matériel retiré).
+function warrantyAlerts() {
+  const l = all(`SELECT * FROM assets WHERE warranty_alert=0 AND status<>'retire' AND warranty BETWEEN ? AND ?
+    ORDER BY warranty`, today(), today(new Date(Date.now() + 30 * 864e5)));
+  if (!l.length) return false;
+  const admins = all("SELECT id FROM users WHERE role='admin' AND active=1").map((u) => u.id);
+  const what = (a) => `${a.tag}${a.model ? ` (${a.model})` : ''} le ${frDay(a.warranty)}`;
+  notify(admins, null, null, l.length === 1 ? `Garantie bientôt finie : ${what(l[0])}`
+    : `${l.length} garanties finissent dans les 30 jours : ${l.slice(0, 5).map(what).join(', ')}${l.length > 5 ? '…' : ''}`,
+  'Pensez à prolonger la garantie ou à prévoir le remplacement. La liste complète est dans le parc informatique de Cadence.');
+  for (const a of l) run('UPDATE assets SET warranty_alert=1 WHERE id=?', a.id);
+  return true;
+}
+
 // ---------- Modèles de procédures ----------
 // En un clic, une tâche avec ses étapes déjà prêtes : on n'oublie plus d'étape, et le savoir-faire
 // ne repose plus sur une seule personne. Chacun peut créer un modèle ; son auteur ou le responsable le modifie.

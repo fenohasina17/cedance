@@ -22,8 +22,9 @@ Elle ajoute :
 - Sur grand écran, la fiche d'une tâche s'ouvre en **panneau latéral**, avec des onglets Étapes, Discussion, Fichiers, Temps et Historique.
 - **Guichet des demandes** : une page publique où les collègues signalent un problème sans compte, et suivent qui s'en occupe et quand (voir plus bas).
 - **Modèles de procédures** : une tâche type avec ses étapes déjà prêtes, créée en un clic (voir plus bas).
+- **Parc informatique** : postes, imprimantes, caisses, switchs et onduleurs, avec l'historique des pannes de chaque matériel et une alerte avant la fin des garanties (voir plus bas).
 
-La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet ni les modèles. La page `/guichet` des demandeurs, elle, est servie par le serveur.
+La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet, ni les modèles, ni le parc. La page `/guichet` des demandeurs, elle, est servie par le serveur.
 
 ## 1. Le serveur
 
@@ -173,6 +174,42 @@ Pour les travaux qui reviennent (arrivée d'un employé, installation d'une cais
 - **Créer un modèle** : « Nouveau modèle » (une étape par ligne), ou depuis une tâche déjà bien faite, avec le bouton « Enregistrer comme modèle » de sa fiche.
 - **Droits** : chaque membre peut créer un modèle. Seuls son auteur et le responsable peuvent le modifier ou le supprimer. Supprimer un modèle ne touche pas aux tâches déjà créées.
 - Les étapes ne s'appliquent pas aux tâches quotidiennes.
+
+## Parc informatique
+
+L'inventaire du matériel de l'équipe : où il est, qui s'en sert, son numéro de série et sa fin de garantie. Chaque tâche peut être rattachée à un matériel, ce qui donne l'historique de ses pannes.
+
+- **Où** : l'onglet « Parc » sur grand écran. Sur téléphone : Équipe › Parc informatique.
+- **Pour chaque matériel** : numéro d'inventaire (unique), type, modèle, n° de série, utilisateur, lieu, état, date d'achat, fin de garantie et notes. Il y a dix types : poste fixe, portable, écran, imprimante, caisse, réseau, onduleur, serveur, téléphone, autre. L'état est « En service », « En stock », « En réparation » ou « Retiré ».
+- **La liste** : une recherche (numéro, modèle, utilisateur, lieu, n° de série) et un filtre par type. Le filtre « Garantie à surveiller » montre les garanties finies ou qui finissent dans les 30 jours. Le matériel retiré est caché, et le filtre « Retirés » permet de le retrouver.
+- **Badges** :
+  - en ambre : « En réparation », « Garantie jusqu'au… » (dans les 30 jours) ;
+  - en corail : « Garantie finie » ;
+  - en gris : « En stock » ;
+  - en violet : le nombre d'interventions en cours.
+- **La fiche d'un matériel** montre ses interventions (les tâches rattachées). Le bouton « Nouvelle intervention » crée une tâche déjà rattachée au matériel.
+- **Sur une tâche** :
+  - le champ « Matériel concerné » de « Nouvelle tâche » ;
+  - le bouton « Rattacher un matériel » de sa fiche.
+  
+  Pour une demande du guichet, le matériel du demandeur est proposé en premier, d'après le nom de l'utilisateur. L'historique de la tâche garde la trace du matériel rattaché ou retiré.
+- **Alerte de garantie** : le responsable reçoit une alerte dans l'application, par e-mail et en push, 30 jours avant la fin d'une garantie. Il n'y a qu'une alerte par garantie, et les garanties qui finissent en même temps sont regroupées dans une seule alerte. Rien n'est envoyé pour le matériel retiré ou déjà hors garantie. Si on change la date de garantie, l'alerte pourra repartir.
+- **Excel** : le menu ⋮ propose deux actions.
+  - **« Exporter pour Excel »** crée un fichier CSV (séparateur « ; », dates JJ/MM/AAAA).
+  - **« Importer un fichier CSV »** ajoute le matériel nouveau et met à jour le matériel existant, en le reconnaissant à son numéro.
+  
+  Le fichier exporté peut être modifié puis réimporté. Un fichier Excel déjà tenu à la main fonctionne aussi, si ses colonnes ont des noms proches. La colonne « Numéro » (ou « N° inventaire ») est obligatoire. Ces colonnes sont reconnues :
+  - Type, Modèle ou Désignation ;
+  - N° de série ;
+  - Utilisateur ;
+  - Lieu ou Emplacement ;
+  - État ;
+  - Achat ;
+  - Fin de garantie ;
+  - Notes.
+  
+  Les types et les états écrits librement sont compris (« PC fixe », « Switch », « En panne »…). Les lignes refusées sont listées avec leur raison. Une colonne absente du fichier ne change rien au matériel déjà enregistré. Un import compte 1 500 lignes environ au plus.
+- **Droits** : chaque membre ajoute et modifie le matériel. Seul le responsable peut le supprimer, et les tâches rattachées restent alors, sans matériel. Pour garder l'historique d'un matériel, mieux vaut le marquer « Retiré ».
 
 ## Notifications push (facultatif)
 

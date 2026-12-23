@@ -1,10 +1,15 @@
+import 'dart:convert';
+
 import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
 import 'package:cadence/models.dart';
 import 'package:cadence/screens/shell.dart';
 import 'package:cadence/store.dart';
+import 'package:cadence/widgets.dart' show openTask;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -262,6 +267,116 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Se déconnecter'), findsOneWidget);
   });
+
+  testWidgets('Parc : liste, recherche, filtres, fiche et nouvelle intervention',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState();
+    s.api = _fakeApi((r) => switch (r.url.path) {
+          '/api/assets' => {'assets': _assets()},
+          '/api/assets/1' => {
+              'asset': _assets().first,
+              'tasks': [
+                {'id': 7, 'title': 'Batterie à changer', 'status': 'doing', 'priority': 2, 'assignee_id': 1, 'created_at': '2026-12-20T06:00:00Z'},
+                {'id': 6, 'title': 'Écran qui clignote', 'status': 'done', 'priority': 3, 'assignee_id': 1, 'created_at': '2026-11-02T06:00:00Z', 'done_at': '2026-11-03T06:00:00Z'},
+              ],
+            },
+          _ => null,
+        });
+    Shell.tab.value = 5;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    expect(find.text('Parc informatique'), findsOneWidget);
+    expect(find.text('2 matériels · 1 en réparation · 1 garantie à surveiller'), findsOneWidget);
+    expect(find.text('PC-10 · Dell Latitude 5440'), findsOneWidget);
+    expect(find.text('Mamy Rakoto · Siège'), findsOneWidget);
+    expect(find.textContaining('Garantie jusqu’au '), findsOneWidget);
+    expect(find.text('1 en cours'), findsOneWidget);
+    expect(find.text('En réparation'), findsOneWidget);
+    expect(find.text('OLD-1'), findsNothing, reason: 'le matériel retiré est caché');
+    expect(find.text('Retirés (1)'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField).first, 'mamy');
+    await tester.pump();
+    expect(find.text('PC-10 · Dell Latitude 5440'), findsOneWidget);
+    expect(find.text('IMP-1 · HP LaserJet'), findsNothing);
+    await tester.tap(find.byTooltip('Effacer'));
+    await tester.pump();
+    await tester.tap(find.text('Imprimante (1)'));
+    await tester.pump();
+    expect(find.text('IMP-1 · HP LaserJet'), findsOneWidget);
+    expect(find.text('PC-10 · Dell Latitude 5440'), findsNothing);
+    await tester.tap(find.text('Retirés (1)'));
+    await tester.tap(find.text('Tout'));
+    await tester.pump();
+    expect(find.text('OLD-1'), findsOneWidget);
+    await tester.tap(find.text('Retirés (1)'));
+    await tester.pump();
+
+    await tester.tap(find.text('PC-10 · Dell Latitude 5440'));
+    await tester.pumpAndSettle();
+    expect(find.text('Interventions (2)'), findsOneWidget);
+    expect(find.text('Batterie à changer'), findsOneWidget);
+    expect(find.text('SN123'), findsOneWidget);
+    await tester.tap(find.text('Nouvelle intervention'));
+    await tester.pumpAndSettle();
+    expect(find.text('Matériel concerné (facultatif)'), findsOneWidget);
+    expect(find.text('PC-10 · Dell Latitude 5440'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Parc : matériel rattaché à une tâche, retrait depuis la fiche',
+      (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final s = await _guichetState();
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
+      return switch (r.url.path) {
+        '/api/tasks/7' => {
+            'task': {...task(7, 'Batterie à changer'), 'asset_id': 1},
+            'can': {'own': true, 'work': true, 'help': true},
+            'asset': _assets().first,
+            'spent': 0,
+          },
+        '/api/boot' => null,
+        _ => {'ok': true},
+      };
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    openTask(tester.element(find.byType(Shell)), 7);
+    await tester.pumpAndSettle();
+    expect(find.text('PC-10 · Dell Latitude 5440 · Mamy Rakoto'), findsOneWidget);
+    await tester.tap(find.byTooltip('Retirer le matériel'));
+    await tester.pumpAndSettle();
+    expect(sent, contains('PATCH /api/tasks/7 {"asset_id":null}'));
+    expect(tester.takeException(), isNull);
+  });
+}
+
+/// Faux serveur : [reply] renvoie le JSON d'une requête, ou null pour une erreur 404.
+Api _fakeApi(Object? Function(http.Request r) reply) => Api('http://test',
+    token: 'jeton-de-test',
+    client: MockClient((r) async {
+      final j = reply(r);
+      return j == null
+          ? http.Response('{"error":"Introuvable."}', 404, headers: {'content-type': 'application/json'})
+          : http.Response(jsonEncode(j), 200, headers: {'content-type': 'application/json; charset=utf-8'});
+    }));
+
+List<Map<String, dynamic>> _assets() {
+  final soon = DateTime.now().add(const Duration(days: 10)).toIso8601String().substring(0, 10);
+  return [
+    {'id': 1, 'tag': 'PC-10', 'kind': 'portable', 'model': 'Dell Latitude 5440', 'serial': 'SN123', 'holder': 'Mamy Rakoto', 'site': 'Siège', 'status': 'service', 'bought': '2024-03-15', 'warranty': soon, 'notes': '', 'tasks': 2, 'open': 1},
+    {'id': 2, 'tag': 'IMP-1', 'kind': 'imprimante', 'model': 'HP LaserJet', 'serial': '', 'holder': '', 'site': 'Magasin Analakely', 'status': 'reparation', 'bought': null, 'warranty': null, 'notes': '', 'tasks': 0, 'open': 0},
+    {'id': 3, 'tag': 'OLD-1', 'kind': 'poste', 'model': '', 'serial': '', 'holder': '', 'site': '', 'status': 'retire', 'bought': null, 'warranty': '2020-01-01', 'notes': '', 'tasks': 0, 'open': 0},
+  ];
 }
 
 Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const []}) async {

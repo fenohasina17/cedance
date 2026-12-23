@@ -4,6 +4,7 @@ import '../format.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'forms.dart';
+import 'parc.dart';
 import 'report.dart';
 import 'shell.dart';
 
@@ -46,6 +47,18 @@ class TeamView extends StatelessWidget {
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ReportScreen())),
                 ),
               ),
+              // Sur grand écran, le parc a son onglet ; sur téléphone, il s'ouvre d'ici.
+              if (MediaQuery.sizeOf(context).width < 840)
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.devices_outlined),
+                    title: const Text('Parc informatique', style: TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: const Text('Postes, imprimantes, caisses, garanties, historique des pannes'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => Scaffold(appBar: AppBar(title: const Text('Parc informatique')), body: const ParcView()))),
+                  ),
+                ),
               const SizedBox(height: 24),
               Section(
                 'Charge restante par membre',
