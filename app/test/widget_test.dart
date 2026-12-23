@@ -578,8 +578,91 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Créer l’adresse'));
     await tester.pumpAndSettle();
-    expect(sent, contains('POST /api/supervision {"name":"Grafana prod","kind":"grafana","assignee_id":2}'));
+    expect(sent, contains('POST /api/supervision {"name":"Grafana prod","kind":"grafana","assignee_id":2,"oncall":true}'));
     expect(find.text('Brancher un outil'), findsOneWidget, reason: 'le dialogue est fermé');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Astreinte : bandeau de la personne de garde, semaines, remplacement et tour', (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final now = DateTime.now();
+    String utc(DateTime d) => d.toUtc().toIso8601String();
+    String day(DateTime d) => d.toIso8601String().substring(0, 10);
+    final monday = DateTime(now.year, now.month, now.day - (now.weekday - 1), 8);
+    final next = DateTime(monday.year, monday.month, monday.day + 7, 8), after = DateTime(monday.year, monday.month, monday.day + 14, 8);
+    final until = utc(now.add(const Duration(days: 3)));
+    final s = await _guichetState(oncall: {'user_id': 1, 'until': until, 'swap': null, 'office': false});
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
+      return switch (r.url.path) {
+        '/api/astreinte' when r.method == 'GET' => {
+            'office': {'label': 'du lundi au vendredi, de 8 h à 17 h', 'now': false},
+            'config': {'users': [1, 2], 'day': 1, 'time': '08:00'},
+            'now': {'user_id': 1, 'until': until, 'swap': null},
+            'weeks': [
+              {'from': utc(monday), 'to': utc(next), 'user_id': 1, 'swaps': [5]},
+              {'from': utc(next), 'to': utc(after), 'user_id': 2, 'swaps': []},
+            ],
+            'swaps': [
+              {'id': 5, 'user_id': 2, 'from_day': day(monday.add(const Duration(days: 2))), 'to_day': day(monday.add(const Duration(days: 3)))},
+            ],
+          },
+        '/api/boot' => null,
+        _ => {'ok': true},
+      };
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    // Ma journée : la personne de garde le voit d'abord.
+    expect(find.textContaining(RegExp(r'^Vous êtes d’astreinte jusqu’(à|au) ')), findsOneWidget);
+    expect(find.text('En ce moment, les alertes et les demandes urgentes vous sont envoyées.'), findsOneWidget);
+    Shell.tab.value = 4;
+    await tester.pumpAndSettle();
+    expect(find.textContaining(RegExp(r'^De garde : vous, jusqu’')), findsOneWidget);
+    await tester.tap(find.text('Astreinte'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Hors des heures de bureau (du lundi au vendredi, de 8 h à 17 h), seule la personne de garde'), findsOneWidget);
+    expect(find.text('Vous êtes de garde'), findsOneWidget);
+    expect(find.text('En ce moment, les urgences vous sont envoyées.'), findsOneWidget);
+    expect(find.text('Cette semaine'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'\nRemplacement : Rado Be, du \S+ \d+ \S+ au ')), findsOneWidget);
+    expect(find.text('Remplacements prévus'), findsOneWidget);
+
+    // La semaine de Rado : Hery le remplace toute la semaine, de relève en relève.
+    await tester.tap(find.byTooltip('Faire remplacer').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Remplacer Rado Be'), findsOneWidget);
+    expect(find.textContaining('La garde commence le premier jour à 8 h'), findsOneWidget);
+    await tester.tap(find.byType(DropdownButtonFormField<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hery Ra').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(sent, contains('POST /api/astreinte/remplacements {"user_id":1,"from":"${day(next)}","to":"${day(next.add(const Duration(days: 6)))}"}'));
+
+    // Le tour : Rado passe en premier, Hery reste de garde cette semaine.
+    await tester.tap(find.text('Modifier le tour'));
+    await tester.pumpAndSettle();
+    expect(find.text('1. Hery Ra'), findsOneWidget);
+    expect(find.text('2. Rado Be'), findsOneWidget);
+    await tester.tap(find.byTooltip('Descendre').first);
+    await tester.pumpAndSettle();
+    expect(find.text('1. Rado Be'), findsOneWidget);
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(sent, contains('PATCH /api/astreinte {"users":[2,1],"day":1,"time":"08:00","current":1}'));
+
+    await tester.tap(find.byTooltip('Supprimer le remplacement'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Supprimer'));
+    await tester.pumpAndSettle();
+    expect(sent, contains('DELETE /api/astreinte/remplacements/5 '));
     expect(tester.takeException(), isNull);
   });
 
@@ -721,7 +804,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const []}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -798,6 +881,7 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [],
     'unread': 0,
     'tasks': tasks ?? [task(5, 'Écran qui clignote', due: today)],
     'alerts': alerts,
+    'oncall': oncall,
     'templates': templates,
     'guichet': {
       'name': 'Service informatique',

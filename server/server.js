@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
 import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, startSmtp } from './supervision.js';
+import { officeOf, isOffice, officeLabel, onCallAt, onCallUntil, schedule, startFor, rotationBetween, swapRange, timeText } from './astreinte.js';
 
 const env = process.env;
 const PORT = Number(env.PORT || 3000);
@@ -119,6 +120,16 @@ CREATE TABLE IF NOT EXISTS alerts(
   count INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_at TEXT NOT NULL, resolved_at TEXT);
 CREATE INDEX IF NOT EXISTS alerts_ref ON alerts(source_id, ref);
 CREATE INDEX IF NOT EXISTS alerts_task ON alerts(task_id);
+-- Astreinte : le tour (membres dans l'ordre, une semaine chacun, relève au jour et à l'heure choisis) et les remplacements.
+CREATE TABLE IF NOT EXISTS oncall(
+  id INTEGER PRIMARY KEY CHECK(id=1), users TEXT NOT NULL DEFAULT '[]', start TEXT, day INTEGER NOT NULL DEFAULT 1,
+  time TEXT NOT NULL DEFAULT '08:00', announced TEXT NOT NULL DEFAULT '');
+INSERT OR IGNORE INTO oncall(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS oncall_swaps(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_day TEXT NOT NULL, to_day TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL,
+  creator_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS oncall_swaps_end ON oncall_swaps(to_at);
 `);
 // Colonnes ajoutées après coup : on les crée sur une base existante.
 function addColumn(table, col, def) {
@@ -128,6 +139,11 @@ addColumn('requests', 'taken_at', 'TEXT');
 addColumn('requests', 'sla_alert', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('tasks', 'asset_id', 'INTEGER REFERENCES assets(id) ON DELETE SET NULL');
 addColumn('tasks', 'solution', "TEXT NOT NULL DEFAULT ''");
+// Astreinte : par défaut, une panne réveille la personne de garde ; un échec de sauvegarde par e-mail attend le matin.
+if (!db.prepare('PRAGMA table_info(alert_sources)').all().some((c) => c.name === 'oncall')) {
+  addColumn('alert_sources', 'oncall', 'INTEGER NOT NULL DEFAULT 1');
+  db.exec("UPDATE alert_sources SET oncall=0 WHERE kind='email'");
+}
 db.exec('CREATE INDEX IF NOT EXISTS tasks_asset ON tasks(asset_id)');
 db.exec('UPDATE requests SET taken_at=(SELECT created_at FROM tasks WHERE tasks.id=requests.task_id) WHERE taken_at IS NULL AND task_id IS NOT NULL');
 const cache = new Map();
@@ -297,6 +313,7 @@ function tick() {
     run('DELETE FROM guest_links WHERE expires<?', Date.now());
     if (slaAlerts()) broadcast();
     if (warrantyAlerts()) broadcast();
+    if (announceOnCall()) broadcast();
     backup();
   } catch (e) { console.error('Tâche périodique :', e); }
 }
@@ -371,6 +388,8 @@ on('GET', '/api/boot', ({ user }) => {
     // Tâches nées d'une alerte de la supervision, et si l'alerte est rétablie depuis.
     alerts: all(`SELECT a.task_id task, a.resolved_at IS NOT NULL resolved FROM alerts a JOIN tasks t ON t.id=a.task_id
       WHERE a.id IN (SELECT MAX(id) FROM alerts WHERE task_id IS NOT NULL GROUP BY task_id) AND (t.status<>'done' OR t.done_at>?)`, since),
+    // La personne de garde maintenant, et si c'est l'heure du bureau.
+    oncall: (() => { const c = onCallNow(); return c && { ...c, office: office() }; })(),
     requests: teamRequests(), guichet: {
       name: G.name, url: `${APP_URL}/guichet`,
       delais: [4, 3, 2, 1].map((p) => ({ priority: p, take: fmtDelay(G.delays[p].take, G.hours), fix: fmtDelay(G.delays[p].fix, G.hours) })),
@@ -780,8 +799,10 @@ on('POST', '/api/guichet/demandes', ({ req, body }) => {
       VALUES(?,?,?,?,?,?,?,?,?,?)`, sha(token), name, mail, place, body.category, title, details, urgency, now(), now()).lastInsertRowid);
     return request(id);
   });
-  const admins = all("SELECT id FROM users WHERE role='admin' AND active=1").map((u) => u.id);
-  notify(admins, null, null, `Nouvelle demande au guichet : ${title} (${name}${place ? `, ${place}` : ''})`, details);
+  const admins = all("SELECT id FROM users WHERE role='admin' AND active=1").map((u) => u.id), duty = onDuty();
+  // Hors des heures de bureau, seule « Plusieurs personnes bloquées » réveille la personne de garde.
+  tell(admins, null, `Nouvelle demande au guichet : ${title} (${name}${place ? `, ${place}` : ''})`, details, duty,
+    duty && urgency === 4 ? duty.user_id : null);
   mailGuest(r, `Demande n° ${r.id} bien reçue`, `Nous avons bien reçu votre demande « ${title} ».\n`
     + 'Un technicien va la prendre en charge. Vous verrez qui s’en occupe et l’heure prévue sur la page de suivi :\n'
     + `${guestLink(mail)}`);
@@ -1171,6 +1192,109 @@ on('GET', '/api/solutions', ({ url }) => {
   return { solutions: found.slice(0, 50).map(([n, r]) => solutionView(r, n)), total: rows.length };
 });
 
+// ---------- Astreinte : hors des heures de bureau, seule la personne de garde est dérangée ----------
+// Heures de bureau : celles du guichet, de la première arrivée au dernier départ, ou BUREAU_HEURES et BUREAU_JOURS.
+// En dehors, une alerte urgente de la supervision va à la personne de garde, de même qu'une demande
+// « Plusieurs personnes bloquées » ; le reste attend le matin dans la cloche (ni push ni e-mail).
+const OFFICE = officeOf(env.BUREAU_HEURES ? parseHours(env.BUREAU_HEURES) : G.hours,
+  (env.BUREAU_JOURS || '').replace(/[^0-6]/g, '') || G.days);
+const office = () => isOffice(new Date(), OFFICE);
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+// Le tour sans les membres désactivés, et les remplacements pas encore finis.
+function rota() {
+  const r = get('SELECT * FROM oncall WHERE id=1');
+  const users = JSON.parse(r.users).filter((id) => get('SELECT 1 FROM users WHERE id=? AND active=1', id));
+  return { users: r.start ? users : [], start: r.start, day: r.day, time: r.time };
+}
+const swapsLive = () => all('SELECT s.* FROM oncall_swaps s JOIN users u ON u.id=s.user_id AND u.active=1 WHERE s.to_at>? ORDER BY s.from_at, s.id', now());
+// La personne de garde maintenant : { user_id, until, swap } ou null.
+function onCallNow() {
+  const t = new Date(), cfg = rota(), sw = swapsLive(), c = onCallAt(t, cfg, sw);
+  return c && { user_id: c.user_id, until: onCallUntil(t, cfg, sw)?.toISOString() ?? null, swap: c.swap };
+}
+// Hors des heures de bureau : la personne de garde. Aux heures de bureau, ou sans astreinte : null, rien ne change.
+const onDuty = () => (office() ? null : onCallNow());
+// Dans la cloche seulement : ni push ni e-mail, la notification attend le matin.
+function bell(ids, taskId, message) {
+  for (const id of new Set(ids)) {
+    if (id && get('SELECT 1 FROM users WHERE id=? AND active=1', id)) run('INSERT INTO notifs(user_id,task_id,text,created_at) VALUES(?,?,?,?)', id, taskId, message, now());
+  }
+}
+// Prévient `ids` ; hors des heures de bureau (duty), seule la personne réveillée (wake) a push et e-mail.
+function tell(ids, taskId, message, extra, duty, wake) {
+  if (!duty) return notify(ids, null, taskId, message, extra);
+  if (wake) notify([wake], null, taskId, `Astreinte — ${message}`, extra);
+  bell(ids.filter((id) => id !== wake), taskId, message);
+}
+// À chaque relève, la nouvelle personne de garde est prévenue.
+function announceOnCall() {
+  const c = onCallNow(), key = c ? String(c.user_id) : '';
+  if (get('SELECT announced FROM oncall WHERE id=1').announced === key) return false;
+  run('UPDATE oncall SET announced=? WHERE id=1', key);
+  if (c) {
+    notify([c.user_id], null, null, `Astreinte : c’est votre tour${c.until ? `, jusqu’au ${fmtWhen(c.until)}` : ''}. `
+      + 'Hors des heures de bureau, les alertes et les demandes urgentes vous seront envoyées.');
+  }
+  return true;
+}
+const dayText = (ymd) => new Date(`${ymd}T12:00:00`).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+const swapView = (s) => ({ id: s.id, user_id: s.user_id, from_day: s.from_day, to_day: s.to_day, from_at: s.from_at, to_at: s.to_at, creator_id: s.creator_id });
+function oncallView() {
+  const t = new Date(), cfg = rota(), sw = swapsLive(), r = get('SELECT * FROM oncall WHERE id=1');
+  return {
+    office: { label: officeLabel(OFFICE), now: office() }, config: { users: cfg.users, day: r.day, time: r.time },
+    now: onCallNow(), weeks: schedule(t, cfg, sw, 8), swaps: sw.map(swapView),
+  };
+}
+const organizer = (user) => { if (!isAdmin(user)) deny('Seul le responsable organise l’astreinte.'); };
+
+on('GET', '/api/astreinte', () => oncallView());
+on('PATCH', '/api/astreinte', ({ user, body }) => {
+  organizer(user);
+  if (!Array.isArray(body.users) || body.users.length > 30) throw new Err(400, 'Choisissez les membres du tour.');
+  const ids = body.users.map((x) => activeUser(x).id);
+  if (new Set(ids).size !== ids.length) throw new Err(400, 'Une personne figure deux fois dans le tour.');
+  const day = int(body.day ?? 1, 'Jour de la relève', 0, 6), time = String(body.time ?? '08:00');
+  if (!TIME.test(time)) throw new Err(400, 'Heure de la relève non valide.');
+  // La personne de garde cette semaine : celle choisie, sinon celle du tour actuel si elle y reste, sinon la première.
+  const t = new Date(), cfg = { users: ids, day, time };
+  const was = onCallAt(t, rota(), [])?.user_id, pick = body.current ?? null;
+  if (pick !== null && !ids.includes(Number(pick))) throw new Err(400, 'La personne de garde cette semaine doit faire partie du tour.');
+  const cur = pick !== null ? Number(pick) : ids.includes(was) ? was : ids[0];
+  run('UPDATE oncall SET users=?, start=?, day=?, time=? WHERE id=1', JSON.stringify(ids), ids.length ? startFor(t, cfg, cur) : null, day, time);
+  announceOnCall();
+  return oncallView();
+});
+on('POST', '/api/astreinte/remplacements', ({ user, body }) => {
+  organizer(user);
+  const u = activeUser(body.user_id);
+  const day = (v) => { try { return date(v); } catch { throw new Err(400, 'Date du remplacement non valide.'); } };
+  const from = day(body.from), to = day(body.to);
+  if (!from || !to) throw new Err(400, 'Choisissez les dates du remplacement.');
+  if (to < from) throw new Err(400, 'La fin du remplacement est avant son début.');
+  if (to < today()) throw new Err(400, 'Ce remplacement est déjà passé.');
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 > 62) throw new Err(400, 'Un remplacement dure deux mois au plus.');
+  const { time } = get('SELECT time FROM oncall WHERE id=1'), r = swapRange(from, to, time);
+  const freed = rotationBetween(r.from_at, r.to_at, rota()).filter((x) => x !== u.id);
+  const id = Number(run('INSERT INTO oncall_swaps(user_id,from_day,to_day,from_at,to_at,creator_id,created_at) VALUES(?,?,?,?,?,?,?)',
+    u.id, from, to, r.from_at.toISOString(), r.to_at.toISOString(), user.id, now()).lastInsertRowid);
+  const span = from === to ? `le ${dayText(from)}` : `du ${dayText(from)} au ${dayText(to)}`;
+  notify([u.id], user, null, `${user.name} vous met d’astreinte ${span} (relève à ${timeText(time)}).`);
+  notify(freed, user, null, `${u.name} vous remplace d’astreinte ${span}.`);
+  announceOnCall();
+  return { id, ...oncallView() };
+});
+on('DELETE', '/api/astreinte/remplacements/(\\d+)', ({ user, p }) => {
+  organizer(user);
+  const s = get('SELECT * FROM oncall_swaps WHERE id=?', Number(p[0])) || (() => { throw new Err(404, 'Ce remplacement n’existe plus.'); })();
+  run('DELETE FROM oncall_swaps WHERE id=?', s.id);
+  if (s.to_at > now()) {
+    notify([s.user_id], user, null, `${user.name} a annulé votre remplacement d’astreinte ${s.from_day === s.to_day ? `du ${dayText(s.from_day)}` : `du ${dayText(s.from_day)} au ${dayText(s.to_day)}`}.`);
+  }
+  announceOnCall();
+  return oncallView();
+});
+
 // ---------- Supervision : une alerte crée une tâche urgente ----------
 const TOOLS = { kuma: 'Uptime Kuma', zabbix: 'Zabbix', grafana: 'Grafana / Prometheus', json: 'Autre outil', email: 'E-mail' };
 const SMTP_IN = Number(env.SUPERVISION_SMTP_PORT || 0);
@@ -1181,7 +1305,7 @@ const source = (id) => get('SELECT * FROM alert_sources WHERE id=?', Number(id))
 const seen = (src, text) => run('UPDATE alert_sources SET last_at=?, last_text=? WHERE id=?', now(), text.slice(0, 300), src.id);
 const sourceView = (s) => ({
   id: s.id, name: s.name, kind: s.kind, assignee_id: s.assignee_id, active: !!s.active, created_at: s.created_at,
-  last_at: s.last_at, last_text: s.last_text, url: `${APP_URL}/api/hooks/${s.key}`, email: `${s.key}@${MAIL_DOMAIN}`,
+  oncall: !!s.oncall, last_at: s.last_at, last_text: s.last_text, url: `${APP_URL}/api/hooks/${s.key}`, email: `${s.key}@${MAIL_DOMAIN}`,
   open: get("SELECT COUNT(*) n FROM alerts a JOIN tasks t ON t.id=a.task_id WHERE a.source_id=? AND t.status<>'done'", s.id).n,
   total: get('SELECT COUNT(*) n FROM alerts WHERE source_id=?', s.id).n,
 });
@@ -1191,15 +1315,17 @@ const alertAssignee = (src) => (src.assignee_id && get('SELECT * FROM users WHER
 
 // Une alerte : nouvelle tâche, ou la même alerte qui revient sur la tâche encore ouverte, ou son rétablissement.
 function receive(src, a) {
-  const last = get(`SELECT al.*, t.status task_status, t.assignee_id FROM alerts al LEFT JOIN tasks t ON t.id=al.task_id
+  const last = get(`SELECT al.*, t.status task_status, t.assignee_id, t.priority task_priority FROM alerts al LEFT JOIN tasks t ON t.id=al.task_id
     WHERE al.source_id=? AND al.ref=? ORDER BY al.id DESC LIMIT 1`, src.id, a.ref);
   const live = last?.task_id && last.task_status !== 'done' ? last : null;
+  // Hors des heures de bureau, la personne de garde n'est réveillée que pour une tâche urgente qui est la sienne.
+  const duty = onDuty(), wake = live && duty && live.assignee_id === duty.user_id && live.task_priority === 4 ? duty.user_id : null;
   if (a.state === 'resolved') {
     if (!last || last.resolved_at) return { text: `Rétabli : ${a.title}` };
     run('UPDATE alerts SET resolved_at=?, last_at=? WHERE id=?', now(), now(), last.id);
     if (!live) return { text: `Rétabli : ${last.title}` };
     log(live.task_id, null, `signale que c’est rétabli (${src.name})`);
-    notify([live.assignee_id], null, live.task_id, `Rétabli : ${live.title}. Vérifiez puis terminez la tâche.`);
+    tell([live.assignee_id], live.task_id, `Rétabli : ${live.title}. Vérifiez puis terminez la tâche.`, '', duty, wake);
     return { task: live.task_id, text: `Rétabli : ${live.title}` };
   }
   // Même alerte, tâche pas encore terminée : on la complète, même si l'alerte s'était rétablie entre-temps.
@@ -1208,7 +1334,7 @@ function receive(src, a) {
     run('UPDATE alerts SET count=?, last_at=?, resolved_at=NULL WHERE id=?', n, now(), live.id);
     const detail = a.message ? ` : ${a.message.split('\n')[0].slice(0, 200)}` : '';
     log(live.task_id, null, `${back ? 'signale que l’alerte revient' : 'signale de nouveau l’alerte'} (${n} fois)${detail}`);
-    if (back) notify([live.assignee_id], null, live.task_id, `L’alerte revient : ${live.title}`);
+    if (back) tell([live.assignee_id], live.task_id, `L’alerte revient : ${live.title}`, '', duty, wake);
     return { task: live.task_id, text: `${back ? 'L’alerte revient' : 'Alerte répétée'} : ${live.title}` };
   }
   // Tâche terminée ou supprimée entre-temps : l'ancienne alerte est close, une nouvelle tâche s'ouvre.
@@ -1216,13 +1342,16 @@ function receive(src, a) {
   if (get('SELECT COUNT(*) n FROM alerts WHERE source_id=? AND created_at>?', src.id, new Date(Date.now() - 36e5).toISOString()).n >= HOURLY_MAX) {
     return { text: `Plus de ${HOURLY_MAX} alertes dans l’heure : « ${a.title} » n’a pas créé de tâche.` };
   }
-  const to = alertAssignee(src);
-  const desc = `${a.message ? `${a.message}\n\n` : ''}Alerte reçue de « ${src.name} » (${TOOLS[src.kind]}), ${fmtWhen(now())}.`;
+  // Hors des heures de bureau, une alerte urgente va à la personne de garde (si la source le prévoit).
+  const night = duty && a.priority === 4 && src.oncall;
+  const to = night ? get('SELECT * FROM users WHERE id=?', duty.user_id) : alertAssignee(src);
+  const desc = `${a.message ? `${a.message}\n\n` : ''}Alerte reçue de « ${src.name} » (${TOOLS[src.kind]}), ${fmtWhen(now())}`
+    + `${night ? `, hors des heures de bureau : confiée à ${to.name}, d’astreinte` : ''}.`;
   const id = Number(run(`INSERT INTO tasks(title,description,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?)`, a.title, desc, to.id, src.creator_id, a.priority, 30, today(), now(), now()).lastInsertRowid);
   run('INSERT INTO alerts(source_id,ref,title,task_id,created_at,last_at) VALUES(?,?,?,?,?,?)', src.id, a.ref, a.title, id, now(), now());
-  log(id, null, `a créé la tâche à partir d’une alerte de « ${src.name} »`);
-  notify([to.id], null, id, `Alerte ${src.name} : ${a.title}`, desc);
+  log(id, null, `a créé la tâche à partir d’une alerte de « ${src.name} »${night ? ` et l’a confiée à ${to.name}, d’astreinte` : ''}`);
+  tell([to.id], id, `Alerte ${src.name} : ${a.title}`, desc, duty, night ? to.id : null);
   return { task: id, text: `Tâche créée : ${a.title}` };
 }
 function receiveAll(src, list) {
@@ -1264,13 +1393,14 @@ const sourceFields = (body, s = {}) => {
   if ('kind' in body || !s.id) { if (!Object.hasOwn(TOOLS, body.kind)) throw new Err(400, 'Outil non valide.'); n.kind = body.kind; }
   if ('assignee_id' in body) n.assignee_id = body.assignee_id ? activeUser(body.assignee_id).id : null;
   if ('active' in body) n.active = body.active ? 1 : 0;
+  if ('oncall' in body) n.oncall = body.oncall ? 1 : 0;
   return n;
 };
 on('POST', '/api/supervision', ({ user, body }) => {
   admin(user);
   const n = sourceFields(body);
-  const id = Number(run('INSERT INTO alert_sources(name,kind,key,assignee_id,creator_id,created_at) VALUES(?,?,?,?,?,?)',
-    n.name, n.kind, crypto.randomBytes(20).toString('hex'), n.assignee_id ?? null, user.id, now()).lastInsertRowid);
+  const id = Number(run('INSERT INTO alert_sources(name,kind,key,assignee_id,creator_id,created_at,oncall) VALUES(?,?,?,?,?,?,?)',
+    n.name, n.kind, crypto.randomBytes(20).toString('hex'), n.assignee_id ?? null, user.id, now(), n.oncall ?? (n.kind === 'email' ? 0 : 1)).lastInsertRowid);
   return { ok: true, source: sourceView(source(id)) };
 });
 on('PATCH', '/api/supervision/(\\d+)', ({ user, p, body }) => {
@@ -1278,7 +1408,7 @@ on('PATCH', '/api/supervision/(\\d+)', ({ user, p, body }) => {
   const n = sourceFields(body, source(p[0]));
   // Nouvelle clé : l'ancienne adresse cesse de marcher (à faire si elle a fuité).
   if (body.new_key) n.key = crypto.randomBytes(20).toString('hex');
-  run('UPDATE alert_sources SET name=?, kind=?, assignee_id=?, active=?, key=? WHERE id=?', n.name, n.kind, n.assignee_id, n.active, n.key, n.id);
+  run('UPDATE alert_sources SET name=?, kind=?, assignee_id=?, active=?, key=?, oncall=? WHERE id=?', n.name, n.kind, n.assignee_id, n.active, n.key, n.oncall, n.id);
   return { ok: true, source: sourceView(source(n.id)) };
 });
 on('DELETE', '/api/supervision/(\\d+)', ({ user, p }) => {

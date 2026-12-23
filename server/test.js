@@ -6,8 +6,12 @@ import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'
 import http from 'node:http'; import crypto from 'node:crypto';
 import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, priorityOf } from './supervision.js';
+import { officeOf, isOffice, officeLabel, shiftStart, startFor, onCallAt, onCallUntil, schedule, rotationBetween, swapRange, timeText } from './astreinte.js';
 import nodemailer from 'nodemailer';
 
+// Heures de bureau du serveur de test : un seul jour, dans trois jours (heure de Madagascar, UTC+3).
+// Pendant les tests, on est donc toujours hors des heures de bureau : l'astreinte joue.
+const OFF_DAY = String((new Date(Date.now() + 3 * 36e5).getUTCDay() + 3) % 7);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taches-')), PORT = 3917, base = `http://127.0.0.1:${PORT}`;
 const mails = [];
 const smtp = net.createServer((s) => {
@@ -39,7 +43,7 @@ const fcm = http.createServer((req, res) => {
 }).listen(3919);
 fs.writeFileSync(path.join(dir, 'fcm.json'), JSON.stringify({ project_id: 'demo', client_email: 'svc@demo.iam', token_uri: 'http://127.0.0.1:3919/token',
   private_key: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }) }));
-const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, SUPERVISION_SMTP_PORT: 3920, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919', GUICHET_HEURES: '00:00-24:00', GUICHET_JOURS: '0123456', GUICHET_DOMAINES: 't.mg' }, stdio: ['ignore', 'inherit', 'inherit'] });
+const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, SUPERVISION_SMTP_PORT: 3920, BUREAU_JOURS: OFF_DAY, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919', GUICHET_HEURES: '00:00-24:00', GUICHET_JOURS: '0123456', GUICHET_DOMAINES: 't.mg' }, stdio: ['ignore', 'inherit', 'inherit'] });
 after(() => { srv.kill(); smtp.close(); fcm.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const client = () => { let cookie = ''; return async (m, u, b, raw, h = { 'X-App': '1' }) => {
@@ -788,4 +792,166 @@ test('supervision : Uptime Kuma, Grafana, Zabbix et e-mails de sauvegarde créen
   await authed.sendMail({ from: 'nas@t.mg', to: bak.email, subject: 'La tâche de sauvegarde ERP a réussi', text: 'Terminé.' });
   await wait(async () => !!(await detail(mt.id)).alert.resolved_at);
   await assert.rejects(smtp.sendMail({ from: 'nas@t.mg', to: `${'0'.repeat(40)}@localhost`, subject: 'x', text: 'x' }), /550/);
+});
+
+test('astreinte : tour, relève, remplacements et heures de bureau', () => {
+  const o = officeOf(parseHours('08:00-12:00,13:00-17:00'), '12345');
+  assert.equal(officeLabel(o), 'du lundi au vendredi, de 8 h à 17 h');
+  assert.equal(officeLabel(officeOf(parseHours('07:30-18:00'), '123456')), 'du lundi au samedi, de 7 h 30 à 18 h');
+  assert.equal(officeLabel(officeOf(parseHours('08:00-17:00'), '135')), 'lundi, mercredi et vendredi, de 8 h à 17 h');
+  assert.equal(officeLabel(officeOf(parseHours(''), '0123456')), 'tous les jours, de 0 h à 24 h');
+  assert.equal(timeText('08:00'), '8 h'); assert.equal(timeText('07:30'), '7 h 30');
+  // La pause de midi compte comme heure de bureau ; le soir et le week-end, non.
+  const wed = (h, m = 0) => new Date(2026, 11, 23, h, m); // mercredi 23 décembre 2026
+  assert.deepEqual([wed(14), wed(12, 30), wed(7, 59), wed(17), new Date(2026, 11, 26, 10)].map((t) => isOffice(t, o)), [true, true, false, false, false]);
+
+  // Relève le lundi à 8 h ; Bob est de garde cette semaine, puis Cléa, puis Ali.
+  const cfg = { users: [1, 2, 3], day: 1, time: '08:00' };
+  assert.deepEqual(shiftStart(wed(14), cfg), new Date(2026, 11, 21, 8));
+  assert.deepEqual(shiftStart(new Date(2026, 11, 28, 7, 59), cfg), new Date(2026, 11, 21, 8), 'avant la relève : encore la semaine d’avant');
+  cfg.start = startFor(wed(14), cfg, 2);
+  assert.deepEqual(onCallAt(wed(14), cfg), { user_id: 2, swap: null });
+  assert.deepEqual(onCallUntil(wed(14), cfg), new Date(2026, 11, 28, 8));
+  assert.deepEqual(schedule(wed(14), cfg, [], 4).map((w) => w.user_id), [2, 3, 1, 2]);
+  assert.equal(onCallAt(new Date(2026, 11, 28, 8), cfg).user_id, 3);
+
+  // Ali remplace du 24 au 26 : de la relève du 24 à celle du 27.
+  const r = swapRange('2026-12-24', '2026-12-26', '08:00');
+  assert.deepEqual([r.from_at, r.to_at], [new Date(2026, 11, 24, 8), new Date(2026, 11, 27, 8)]);
+  const swaps = [{ id: 7, user_id: 1, from_at: r.from_at.toISOString(), to_at: r.to_at.toISOString() }];
+  assert.deepEqual(onCallUntil(wed(14), cfg, swaps), new Date(2026, 11, 24, 8), 'Bob passe la main à Ali');
+  assert.deepEqual(onCallAt(new Date(2026, 11, 25, 3), cfg, swaps), { user_id: 1, swap: 7 });
+  assert.deepEqual(onCallUntil(new Date(2026, 11, 25, 3), cfg, swaps), new Date(2026, 11, 27, 8), 'puis Bob reprend jusqu’à lundi');
+  assert.equal(onCallAt(new Date(2026, 11, 27, 8), cfg, swaps).user_id, 2);
+  assert.deepEqual(schedule(wed(14), cfg, swaps, 2).map((w) => w.swaps), [[7], []]);
+  assert.deepEqual(rotationBetween(r.from_at, r.to_at, cfg), [2]);
+  // Une seule personne : pas de fin prévue. Personne : pas d'astreinte.
+  assert.equal(onCallUntil(wed(14), { users: [5], day: 1, time: '08:00', start: '2026-12-21' }), null);
+  assert.equal(onCallAt(wed(14), { users: [], day: 1, time: '08:00' }), null);
+});
+
+test('astreinte : hors des heures de bureau, seule la personne de garde est réveillée, et pour l’urgent', async () => {
+  const chef = client(), guest = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const g1 = await member(chef, 'Garde Un', 'garde1@t.mg'), g2 = await member(chef, 'Garde Deux', 'garde2@t.mg');
+  const boot = async (c) => (await c('GET', '/api/boot')).j;
+  const [b1, b2, bc] = [await boot(g1), await boot(g2), await boot(chef)];
+  const id1 = b1.me.id, id2 = b2.me.id, chefId = bc.me.id, day = bc.today;
+  for (const [c, tok] of [[g1, 'tel-garde1'], [g2, 'tel-garde2'], [chef, 'tel-chef']]) assert.equal((await c('POST', '/api/devices', { token: tok, platform: 'android' })).s, 200);
+  const pushed = (tok) => pushes.filter((m) => m.token === tok).map((m) => m.notification.body);
+  const bells = async (c) => (await boot(c)).notifs.map((n) => n.text);
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+
+  // Personne de garde au départ ; tout le monde voit l'astreinte, seul le responsable l'organise.
+  let r = await g1('GET', '/api/astreinte');
+  assert.equal(r.s, 200); assert.equal(r.j.now, null); assert.deepEqual(r.j.weeks, []); assert.equal(r.j.office.now, false);
+  assert.match(r.j.office.label, /^le \w+, de 0 h à 24 h$/);
+  assert.equal(b1.oncall, null);
+  assert.equal((await g1('PATCH', '/api/astreinte', { users: [id1] })).s, 403);
+  assert.equal((await chef('PATCH', '/api/astreinte', { users: [id1, id1] })).s, 400);
+  assert.equal((await chef('PATCH', '/api/astreinte', { users: [id1, id2], time: '25:00' })).s, 400);
+  assert.equal((await chef('PATCH', '/api/astreinte', { users: [id1], current: id2 })).s, 400);
+
+  // Tour : Garde Un cette semaine, puis Garde Deux. Relève à minuit, pour que les dates du test ne dépendent pas de l'heure.
+  r = await chef('PATCH', '/api/astreinte', { users: [id1, id2], day: 1, time: '00:00', current: id1 });
+  assert.equal(r.s, 200);
+  assert.equal(r.j.now.user_id, id1); assert.ok(r.j.now.until);
+  assert.deepEqual(r.j.weeks.map((w) => w.user_id).slice(0, 3), [id1, id2, id1]); assert.equal(r.j.weeks.length, 8);
+  assert.deepEqual(r.j.config, { users: [id1, id2], day: 1, time: '00:00' });
+  await settle();
+  assert.match((await bells(g1))[0], /^Astreinte : c’est votre tour, jusqu’au lundi \d+ \S+ à 00:00\./);
+  assert.equal(pushed('tel-garde1').length, 1, 'la relève est annoncée sur le téléphone');
+  assert.deepEqual([(await boot(g2)).oncall.user_id, (await boot(g2)).oncall.office], [id1, false]);
+  // Modifier le tour sans changer la personne de garde ne la prévient pas de nouveau.
+  assert.equal((await chef('PATCH', '/api/astreinte', { users: [id1, id2, chefId], day: 1, time: '00:00' })).j.now.user_id, id1);
+  await settle();
+  assert.equal(pushed('tel-garde1').length, 1);
+
+  // Supervision, la nuit : l'alerte urgente va à la personne de garde, pas à celle choisie pour la source.
+  const kuma = (await chef('POST', '/api/supervision', { name: 'Sondes nuit', kind: 'kuma', assignee_id: id2 })).j.source;
+  assert.equal(kuma.oncall, true);
+  const mailSrc = (await chef('POST', '/api/supervision', { name: 'Sauvegardes par e-mail', kind: 'email' })).j.source;
+  assert.equal(mailSrc.oncall, false, 'un échec de sauvegarde attend le matin, par défaut');
+  const hook = async (src, body) => (await fetch(src.url.replace(/^https?:\/\/[^/]+/, base), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+  const down = { heartbeat: { status: 0, msg: 'timeout' }, monitor: { id: 77, name: 'Pare-feu' } };
+  const tid = (await hook(kuma, down)).tasks[0];
+  let d = (await chef('GET', `/api/tasks/${tid}`)).j;
+  assert.deepEqual([d.task.assignee_id, d.task.priority], [id1, 4]);
+  assert.match(d.task.description, /hors des heures de bureau : confiée à Garde Un, d’astreinte\.$/);
+  assert.match(d.history.at(-1).text, /et l’a confiée à Garde Un, d’astreinte$/);
+  await settle();
+  assert.equal(pushed('tel-garde1').at(-1), 'Astreinte — Alerte Sondes nuit : Pare-feu ne répond plus');
+  assert.equal(pushed('tel-garde2').length, 0, 'personne d’autre n’est réveillé');
+  // Rétabli : la personne de garde est prévenue tout de suite, c'est sa tâche urgente.
+  await hook(kuma, { ...down, heartbeat: { status: 1, msg: 'OK' } });
+  await settle();
+  assert.equal(pushed('tel-garde1').at(-1), 'Astreinte — Rétabli : Pare-feu ne répond plus. Vérifiez puis terminez la tâche.');
+
+  // Alerte moins grave, ou source qui ne réveille pas l'astreinte : la tâche va à la personne choisie, dans la cloche seulement.
+  const json = (await chef('POST', '/api/supervision', { name: 'Divers', kind: 'json', assignee_id: id2 })).j.source;
+  const warn = (await hook(json, { id: 'disque', title: 'Disque à 85 %', severity: 'warning' })).tasks[0];
+  d = (await chef('GET', `/api/tasks/${warn}`)).j;
+  assert.deepEqual([d.task.assignee_id, d.task.priority], [id2, 3]);
+  const bak = (await chef('POST', '/api/supervision', { name: 'Sauvegardes nuit', kind: 'json', assignee_id: id2, oncall: false })).j.source;
+  assert.equal(bak.oncall, false);
+  assert.equal((await chef('PATCH', `/api/supervision/${json.id}`, { oncall: false })).j.source.oncall, false);
+  const fail = (await hook(bak, { id: 'erp', title: 'Échec de la sauvegarde ERP' })).tasks[0];
+  d = (await chef('GET', `/api/tasks/${fail}`)).j;
+  assert.deepEqual([d.task.assignee_id, d.task.priority], [id2, 4]);
+  assert.doesNotMatch(d.task.description, /astreinte/);
+  await settle();
+  assert.equal(pushed('tel-garde2').length, 0, 'pas de push la nuit');
+  assert.deepEqual((await bells(g2)).slice(0, 2), ['Alerte Sauvegardes nuit : Échec de la sauvegarde ERP', 'Alerte Divers : Disque à 85 %']);
+
+  // Guichet, la nuit : « Plusieurs personnes bloquées » réveille la personne de garde ; le responsable a la cloche seulement.
+  const ask = { name: 'Nina', email: 'nina@t.mg', place: 'Caisse', category: 'reseau', title: 'Plus de réseau au magasin', urgency: 4 };
+  const pushChef = pushed('tel-chef').length;
+  assert.equal((await guest('POST', '/api/guichet/demandes', ask)).s, 200);
+  await settle();
+  assert.equal(pushed('tel-garde1').at(-1), 'Astreinte — Nouvelle demande au guichet : Plus de réseau au magasin (Nina, Caisse)');
+  assert.equal((await bells(chef))[0], 'Nouvelle demande au guichet : Plus de réseau au magasin (Nina, Caisse)');
+  assert.equal((await guest('POST', '/api/guichet/demandes', { ...ask, title: 'Souris qui accroche', urgency: 2 })).s, 200);
+  await settle();
+  assert.equal((await bells(chef))[0], 'Nouvelle demande au guichet : Souris qui accroche (Nina, Caisse)');
+  assert.equal(pushed('tel-chef').length, pushChef, 'le responsable n’est pas réveillé');
+  assert.equal(pushed('tel-garde1').filter((x) => x.includes('Souris')).length, 0, 'une demande ordinaire attend le matin');
+
+  // Remplacement : Garde Deux prend la garde aujourd'hui. Chacun est prévenu, puis la relève est annoncée.
+  assert.equal((await g1('POST', '/api/astreinte/remplacements', { user_id: id2, from: day, to: day })).s, 403);
+  assert.equal((await chef('POST', '/api/astreinte/remplacements', { user_id: id2, from: day, to: '2000-01-01' })).s, 400);
+  assert.equal((await chef('POST', '/api/astreinte/remplacements', { user_id: id2, from: '2000-01-01', to: '2000-01-02' })).s, 400);
+  assert.equal((await chef('POST', '/api/astreinte/remplacements', { user_id: id2, from: day, to: '2099-01-01' })).s, 400);
+  assert.equal((await chef('POST', '/api/astreinte/remplacements', { user_id: id2, from: 'hier', to: day })).s, 400);
+  r = await chef('POST', '/api/astreinte/remplacements', { user_id: id2, from: day, to: day });
+  assert.equal(r.s, 200);
+  assert.deepEqual([r.j.now.user_id, r.j.now.swap], [id2, r.j.id]);
+  assert.deepEqual(r.j.swaps.map((x) => [x.user_id, x.from_day, x.to_day]), [[id2, day, day]]);
+  assert.deepEqual(r.j.weeks[0].swaps, [r.j.id]);
+  await settle();
+  const b2n = await bells(g2);
+  assert.match(b2n[0], /^Astreinte : c’est votre tour, jusqu’au \S+ \d+ \S+ à 00:00\./);
+  assert.match(b2n[1], /^Chef vous met d’astreinte le \S+ \d+ \S+ \(relève à 0 h\)\.$/);
+  assert.match((await bells(g1))[0], /^Garde Deux vous remplace d’astreinte le /);
+  // La nuit, l'alerte urgente va maintenant à Garde Deux.
+  const t2 = (await hook(kuma, { heartbeat: { status: 0, msg: 'timeout' }, monitor: { id: 78, name: 'Routeur' } })).tasks[0];
+  assert.equal((await chef('GET', `/api/tasks/${t2}`)).j.task.assignee_id, id2);
+  await settle();
+  assert.equal(pushed('tel-garde2').at(-1), 'Astreinte — Alerte Sondes nuit : Routeur ne répond plus');
+
+  // Remplacement annulé : Garde Un reprend, et le remplaçant est prévenu.
+  assert.equal((await chef('DELETE', `/api/astreinte/remplacements/${r.j.id}`)).j.now.user_id, id1);
+  assert.equal((await chef('DELETE', `/api/astreinte/remplacements/${r.j.id}`)).s, 404);
+  await settle();
+  assert.match((await bells(g2))[0], /^Chef a annulé votre remplacement d’astreinte du /);
+  assert.match((await bells(g1))[0], /^Astreinte : c’est votre tour/);
+
+  // Plus personne dans le tour : l'astreinte s'arrête et tout redevient comme avant.
+  r = await chef('PATCH', '/api/astreinte', { users: [] });
+  assert.deepEqual([r.j.now, r.j.weeks], [null, []]);
+  assert.equal((await boot(g1)).oncall, null);
+  const t3 = (await hook(kuma, { heartbeat: { status: 0, msg: 'timeout' }, monitor: { id: 79, name: 'Borne Wi-Fi' } })).tasks[0];
+  assert.equal((await chef('GET', `/api/tasks/${t3}`)).j.task.assignee_id, id2);
+  await settle();
+  assert.equal(pushed('tel-garde2').at(-1), 'Alerte Sondes nuit : Borne Wi-Fi ne répond plus');
+  for (const src of [kuma, json, bak, mailSrc]) await chef('DELETE', `/api/supervision/${src.id}`);
 });

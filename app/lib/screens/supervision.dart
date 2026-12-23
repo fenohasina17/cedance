@@ -280,6 +280,14 @@ class _SourceCard extends StatelessWidget {
                           ? 'Tâches confiées au responsable'
                           : 'Tâches confiées à ${st.user(s.assigneeId).name}',
                       style: small),
+                  if (st.boot!.oncall != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                        s.oncall
+                            ? 'Urgences hors des heures de bureau : la personne d’astreinte'
+                            : 'Hors des heures de bureau : la tâche attend le matin',
+                        style: small),
+                  ],
                   const SizedBox(height: 2),
                   Text(
                       s.lastAt == null
@@ -339,6 +347,9 @@ class _SourceFormState extends State<_SourceForm> {
   late final _name = TextEditingController(text: widget.s?.name);
   late String _kind = widget.s?.kind ?? 'kuma';
   late int? _to = widget.s?.assigneeId;
+  // Par défaut, un échec de sauvegarde attend le matin ; une panne réveille l'astreinte.
+  late bool _oncall = widget.s?.oncall ?? _kind != 'email';
+  bool _touched = false;
   bool _saving = false;
 
   @override
@@ -349,7 +360,12 @@ class _SourceFormState extends State<_SourceForm> {
 
   Future<void> _save() async {
     setState(() => _saving = true);
-    final body = {'name': _name.text, 'kind': _kind, 'assignee_id': _to};
+    final body = {
+      'name': _name.text,
+      'kind': _kind,
+      'assignee_id': _to,
+      'oncall': _oncall
+    };
     final s = widget.s;
     final ok = await run(
         context,
@@ -392,7 +408,10 @@ class _SourceFormState extends State<_SourceForm> {
               for (final e in alertTools.entries)
                 DropdownMenuItem(value: e.key, child: Text(e.value))
             ],
-            onChanged: (v) => setState(() => _kind = v ?? _kind),
+            onChanged: (v) => setState(() {
+              _kind = v ?? _kind;
+              if (widget.s == null && !_touched) _oncall = _kind != 'email';
+            }),
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<int?>(
@@ -406,6 +425,20 @@ class _SourceFormState extends State<_SourceForm> {
                 DropdownMenuItem(value: u.id, child: Text(u.name)),
             ],
             onChanged: (v) => setState(() => _to = v),
+          ),
+          const SizedBox(height: 4),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _oncall,
+            title: const Text(
+                'Hors des heures de bureau, confier les alertes urgentes à la personne d’astreinte'),
+            subtitle: Text(_oncall
+                ? 'Elle est réveillée par une notification.'
+                : 'La tâche attend le matin, sans réveiller personne.'),
+            onChanged: (v) => setState(() {
+              _oncall = v;
+              _touched = true;
+            }),
           ),
         ]),
       ),
