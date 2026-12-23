@@ -2,9 +2,56 @@ import 'package:material_ui/material_ui.dart';
 
 import '../format.dart';
 import '../models.dart';
+import '../store.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'shell.dart';
+
+/// Tâches du tableau après la recherche et les filtres (membre, priorité, type).
+List<Task> boardTasks(AppState s, String query) {
+  final q = query.trim().toLowerCase();
+  final who = s.filterWho, prio = s.filterPrio, type = s.filterType;
+  return s.boot!.tasks.where((t) {
+    if (who.isNotEmpty && t.assigneeId != int.tryParse(who)) return false;
+    if (prio.isNotEmpty && t.priority != int.tryParse(prio)) return false;
+    if (type == 'q' && t.routineId == null) return false;
+    if (type == 's' && (t.routineId != null || t.projectId != null)) return false;
+    if (type.isNotEmpty && type != 'q' && type != 's' && t.projectId != int.tryParse(type)) return false;
+    return q.isEmpty || '${t.title} ${t.description}'.toLowerCase().contains(q);
+  }).toList();
+}
+
+/// Un filtre du tableau : sa clé (gardée par le store), son titre, sa valeur et ses choix ('' = pas de filtre).
+typedef _Filter = ({String key, String label, String value, List<(String, String)> items});
+
+List<_Filter> _filters(AppState s) {
+  final users = [...s.activeUsers.where((u) => u.id == s.me.id), ...s.activeUsers.where((u) => u.id != s.me.id)];
+  return [
+    (key: 'who', label: 'Membre', value: s.filterWho, items: [('', 'Tous'), for (final u in users) ('${u.id}', u.id == s.me.id ? 'Moi' : u.name)]),
+    (key: 'prio', label: 'Priorité', value: s.filterPrio, items: [('', 'Toutes'), for (final p in [4, 3, 2, 1]) ('$p', prioLabels[p]!)]),
+    (key: 'type', label: 'Type', value: s.filterType, items: [
+      ('', 'Tous'),
+      ('q', 'Quotidiennes'),
+      ('s', 'Ponctuelles'),
+      for (final p in s.boot!.projects.where((p) => !p.archived)) ('${p.id}', 'Projet : ${p.name}'),
+    ]),
+  ];
+}
+
+/// Libellé du choix actif, ou null si le filtre est sur « tous » (ou sur un choix qui n'existe plus).
+String? _active(_Filter f) {
+  if (f.value.isEmpty) return null;
+  for (final (v, l) in f.items) {
+    if (v == f.value) return l;
+  }
+  return null;
+}
+
+void _resetFilters(AppState s) {
+  for (final k in ['who', 'prio', 'type']) {
+    s.setFilter(k, '');
+  }
+}
 
 class BoardView extends StatefulWidget {
   const BoardView({super.key});
@@ -27,79 +74,204 @@ class _BoardViewState extends State<BoardView> {
     }
   }
 
-  List<Task> _filtered() {
-    final s = Store.of(context);
-    final q = _search.text.toLowerCase();
-    final who = s.filterWho, prio = s.filterPrio, type = s.filterType;
-    return s.boot!.tasks.where((t) {
-      if (who.isNotEmpty && t.assigneeId != int.tryParse(who)) return false;
-      if (prio.isNotEmpty && t.priority != int.tryParse(prio)) return false;
-      if (type == 'q' && t.routineId == null) return false;
-      if (type == 's' && (t.routineId != null || t.projectId != null)) return false;
-      if (type.isNotEmpty && type != 'q' && type != 's' && t.projectId != int.tryParse(type)) return false;
-      return q.isEmpty || '${t.title} ${t.description}'.toLowerCase().contains(q);
-    }).toList();
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
   }
 
-  Widget _drop(String label, String value, List<(String, String)> items, void Function(String) on) {
-    final ok = items.any((e) => e.$1 == value);
-    return SizedBox(
-      width: 200,
-      child: DropdownButtonFormField<String>(
-        key: ValueKey('$label-${ok ? value : ''}'),
-        initialValue: ok ? value : '',
-        isExpanded: true,
-        decoration: InputDecoration(labelText: label),
-        items: [for (final (v, l) in items) DropdownMenuItem(value: v, child: Text(l, overflow: TextOverflow.ellipsis))],
-        onChanged: (v) => on(v ?? ''),
-      ),
+  Widget _searchField({required bool compact}) => TextField(
+        controller: _search,
+        textInputAction: TextInputAction.search,
+        onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search),
+          hintText: compact ? 'Rechercher' : 'Rechercher une tâche',
+          suffixIcon: _search.text.isEmpty
+              ? null
+              : IconButton(tooltip: 'Effacer la recherche', icon: const Icon(Icons.close), onPressed: () => setState(_search.clear)),
+        ),
+        onChanged: (_) => setState(() {}),
+      );
+
+  Widget _drop(AppState s, _Filter f) {
+    final value = _active(f) == null ? '' : f.value;
+    return DropdownButtonFormField<String>(
+      key: ValueKey('${f.key}-$value'),
+      initialValue: value,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: f.label),
+      items: [for (final (v, l) in f.items) DropdownMenuItem(value: v, child: Text(l, overflow: TextOverflow.ellipsis))],
+      onChanged: (v) => s.setFilter(f.key, v ?? ''),
     );
   }
+
+  void _openFilters() => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        useSafeArea: true,
+        builder: (_) => _FilterSheet(query: _search.text),
+      );
 
   @override
   Widget build(BuildContext context) {
     final s = Store.of(context);
-    final all = _filtered();
-    final filters = Wrap(spacing: 10, runSpacing: 10, children: [
-      SizedBox(
-        width: 240,
-        child: TextField(
-          controller: _search,
-          decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Rechercher une tâche'),
-          onChanged: (_) => setState(() {}),
+    final cs = Theme.of(context).colorScheme;
+    final filters = _filters(s);
+    // Un filtre sur un membre désactivé ou un projet archivé ne se voit plus : on le retire.
+    for (final f in filters) {
+      if (f.value.isNotEmpty && _active(f) == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) s.setFilter(f.key, '');
+        });
+      }
+    }
+    final active = [for (final f in filters) if (_active(f) != null) f];
+    final all = boardTasks(s, _search.text);
+    final searching = active.isNotEmpty || _search.text.trim().isNotEmpty;
+    final count = Text('${all.length} ${plural(all.length, 'tâche')} sur ${s.boot!.tasks.length}',
+        style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant));
+
+    final bar = LayoutBuilder(builder: (context, c) {
+      // Téléphone : la recherche et un bouton « Filtres » qui ouvre un panneau ; les filtres actifs en puces.
+      if (c.maxWidth < 640) {
+        final label = Text(active.isEmpty ? 'Filtres' : 'Filtres · ${active.length}');
+        const size = WidgetStatePropertyAll(Size(0, 48));
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(child: _searchField(compact: true)),
+            const SizedBox(width: 8),
+            active.isEmpty
+                ? OutlinedButton.icon(
+                    style: const ButtonStyle(minimumSize: size), onPressed: _openFilters, icon: const Icon(Icons.tune), label: label)
+                : FilledButton.tonalIcon(
+                    style: const ButtonStyle(minimumSize: size), onPressed: _openFilters, icon: const Icon(Icons.tune), label: label),
+          ]),
+          if (searching)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: [
+                  count,
+                  for (final f in active)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: InputChip(
+                        label: Text(_active(f)!),
+                        deleteButtonTooltipMessage: 'Retirer le filtre ${f.label.toLowerCase()}',
+                        onDeleted: () => s.setFilter(f.key, ''),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
+        ]);
+      }
+      // Tablette et ordinateur : tout sur une ligne. Sur tablette en portrait, la recherche a la largeur d'un filtre.
+      final narrow = c.maxWidth < 900;
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1040),
+          child: Row(children: [
+            Expanded(flex: narrow ? 2 : 3, child: _searchField(compact: narrow)),
+            for (final f in filters) ...[const SizedBox(width: 10), Expanded(flex: 2, child: _drop(s, f))],
+            if (active.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              !narrow
+                  ? TextButton.icon(
+                      onPressed: () => _resetFilters(s), icon: const Icon(Icons.filter_alt_off_outlined), label: const Text('Effacer'))
+                  : IconButton(
+                      tooltip: 'Effacer les filtres', onPressed: () => _resetFilters(s), icon: const Icon(Icons.filter_alt_off_outlined)),
+            ],
+          ]),
         ),
-      ),
-      _drop('Membre', s.filterWho, [('', 'Tous les membres'), for (final u in s.activeUsers) ('${u.id}', u.name)],
-          (v) => s.setFilter('who', v)),
-      _drop('Priorité', s.filterPrio, [('', 'Toutes les priorités'), for (final p in [4, 3, 2, 1]) ('$p', prioLabels[p]!)],
-          (v) => s.setFilter('prio', v)),
-      _drop('Type', s.filterType, [
-        ('', 'Tous les types'),
-        ('q', 'Quotidiennes'),
-        ('s', 'Ponctuelles'),
-        for (final p in s.boot!.projects.where((p) => !p.archived)) ('${p.id}', 'Projet : ${p.name}'),
-      ], (v) => s.setFilter('type', v)),
-    ]);
+        if (searching) Padding(padding: const EdgeInsets.only(top: 8, left: 2), child: count),
+      ]);
+    });
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 12), child: filters),
+      Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 12), child: bar),
       Expanded(
-        child: LayoutBuilder(builder: (context, c) {
-          final colW = c.maxWidth >= 1200 ? (c.maxWidth - 32 - 36) / 4 : 290.0;
-          return ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            children: [
-              for (final st in statusLabels.keys)
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: SizedBox(width: colW, child: _Column(status: st, tasks: all.where((t) => t.status == st).toList())),
+        child: all.isEmpty && searching
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: EmptyBox(
+                  'Aucune tâche ne correspond à cette recherche.',
+                  action: TextButton(
+                    onPressed: () {
+                      _resetFilters(s);
+                      setState(_search.clear);
+                    },
+                    child: const Text('Tout afficher'),
+                  ),
                 ),
-            ],
-          );
-        }),
+              )
+            : LayoutBuilder(builder: (context, c) {
+                final colW = c.maxWidth >= 1200 ? (c.maxWidth - 32 - 36) / 4 : 290.0;
+                return ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  children: [
+                    for (final st in statusLabels.keys)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: SizedBox(width: colW, child: _Column(status: st, tasks: all.where((t) => t.status == st).toList())),
+                      ),
+                  ],
+                );
+              }),
       ),
     ]);
+  }
+}
+
+/// Panneau des filtres sur téléphone : les choix en puces, appliqués tout de suite.
+class _FilterSheet extends StatelessWidget {
+  const _FilterSheet({required this.query});
+  final String query;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Store.of(context);
+    final cs = Theme.of(context).colorScheme;
+    final filters = _filters(s);
+    final n = boardTasks(s, query).length;
+    final any = filters.any((f) => _active(f) != null);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(child: Text('Filtres', style: Theme.of(context).textTheme.titleLarge)),
+          TextButton(onPressed: any ? () => _resetFilters(s) : null, child: const Text('Réinitialiser')),
+        ]),
+        Flexible(
+          child: SingleChildScrollView(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              for (final f in filters) ...[
+                const SizedBox(height: 12),
+                Text(f.label, style: TextStyle(fontWeight: FontWeight.w600, color: cs.onSurfaceVariant)),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  for (final (v, l) in f.items)
+                    ChoiceChip(
+                      label: Text(l),
+                      selected: v.isEmpty ? _active(f) == null : f.value == v,
+                      onSelected: (_) => s.setFilter(f.key, v),
+                    ),
+                ]),
+              ],
+            ]),
+          ),
+        ),
+        const SizedBox(height: 20),
+        FilledButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(n == 0 ? 'Aucune tâche ne correspond' : 'Voir $n ${plural(n, 'tâche')}'),
+        ),
+      ]),
+    );
   }
 }
 

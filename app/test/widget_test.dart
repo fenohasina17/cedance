@@ -358,7 +358,89 @@ void main() {
     expect(sent, contains('PATCH /api/tasks/7 {"asset_id":null}'));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Tableau sur téléphone : recherche, bouton Filtres, panneau et puces des filtres actifs', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    tester.view.padding = const FakeViewPadding(top: 177, bottom: 102);
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState(tasks: _boardTasks());
+    Shell.tab.value = 1;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    // Une seule ligne : la recherche et le bouton « Filtres », pas de listes déroulantes.
+    expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+    expect(find.text('Filtres'), findsOneWidget);
+    expect(tester.getCenter(find.byType(TextField)).dy, moreOrLessEquals(tester.getCenter(find.text('Filtres')).dy, epsilon: 2));
+    await tester.tap(find.text('Filtres'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ChoiceChip, 'Moi'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'Rado Be'), findsOneWidget);
+    expect(find.text('Voir 3 tâches'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Urgente'));
+    await tester.pump();
+    expect(find.text('Voir 1 tâche'), findsOneWidget, reason: 'le nombre suit le filtre');
+    await tester.tap(find.text('Voir 1 tâche'));
+    await tester.pumpAndSettle();
+    expect(find.text('Filtres · 1'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, 'Urgente'), findsOneWidget);
+    expect(find.text('1 tâche sur 3'), findsOneWidget);
+    expect(find.text('Serveur ERP en panne'), findsOneWidget);
+    expect(find.text('Imprimante bloquée'), findsNothing);
+    expect(s.filterPrio, '4', reason: 'filtre gardé pour le prochain lancement');
+    await tester.tap(find.byTooltip('Retirer le filtre priorité'));
+    await tester.pump();
+    expect(find.text('Imprimante bloquée'), findsOneWidget);
+    expect(find.text('Filtres'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'licence');
+    await tester.pump();
+    expect(find.text('1 tâche sur 3'), findsOneWidget);
+    expect(find.text('Licence antivirus'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'rien de tel');
+    await tester.pump();
+    expect(find.text('Aucune tâche ne correspond à cette recherche.'), findsOneWidget);
+    await tester.tap(find.text('Tout afficher'));
+    await tester.pump();
+    expect(find.text('Imprimante bloquée'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {
+    tester.view.physicalSize = const Size(768, 1024);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState(tasks: _boardTasks());
+    Shell.tab.value = 1;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    expect(find.text('Filtres'), findsNothing);
+    final drops = find.byType(DropdownButtonFormField<String>);
+    expect(drops, findsNWidgets(3));
+    final y = tester.getCenter(find.byType(TextField)).dy;
+    for (var i = 0; i < 3; i++) {
+      expect(tester.getCenter(drops.at(i)).dy, moreOrLessEquals(y, epsilon: 2));
+    }
+    await tester.tap(find.widgetWithText(DropdownButtonFormField<String>, 'Priorité'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Urgente').last);
+    await tester.pumpAndSettle();
+    expect(find.text('1 tâche sur 3'), findsOneWidget);
+    expect(find.text('Imprimante bloquée'), findsNothing);
+    await tester.tap(find.byTooltip('Effacer les filtres'));
+    await tester.pumpAndSettle();
+    expect(find.text('Imprimante bloquée'), findsOneWidget);
+    expect(s.filterPrio, '');
+    expect(tester.takeException(), isNull);
+  });
 }
+
+List<Map<String, dynamic>> _boardTasks() => [
+      task(1, 'Serveur ERP en panne', prio: 4),
+      {...task(2, 'Imprimante bloquée'), 'assignee_id': 2},
+      task(3, 'Licence antivirus', prio: 3),
+    ];
 
 /// Faux serveur : [reply] renvoie le JSON d'une requête, ou null pour une erreur 404.
 Api _fakeApi(Object? Function(http.Request r) reply) => Api('http://test',
@@ -379,7 +461,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const []}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -454,7 +536,7 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const []}
     'help': [],
     'notifs': [],
     'unread': 0,
-    'tasks': [task(5, 'Écran qui clignote', due: today)],
+    'tasks': tasks ?? [task(5, 'Écran qui clignote', due: today)],
     'templates': templates,
     'guichet': {
       'name': 'Service informatique',
