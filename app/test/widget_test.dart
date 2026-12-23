@@ -8,6 +8,7 @@ import 'package:cadence/screens/solutions.dart' show solutionHint;
 import 'package:cadence/store.dart';
 import 'package:cadence/widgets.dart' show openTask;
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -510,6 +511,109 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Supervision : adresses à copier, mode d’emploi et nouvel outil', (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState();
+    final sent = <String>[];
+    final key = 'a1' * 20;
+    s.api = _fakeApi((r) {
+      if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
+      return switch (r.url.path) {
+        '/api/supervision' when r.method == 'GET' => {
+            'sources': [
+              {'id': 1, 'name': 'Sondes', 'kind': 'kuma', 'assignee_id': 2, 'active': true, 'last_at': DateTime.now().toUtc().subtract(const Duration(minutes: 5)).toIso8601String(), 'last_text': 'Tâche créée : Site boutique ne répond plus', 'url': 'http://cadence.local/api/hooks/$key', 'email': '$key@cadence.local', 'open': 1, 'total': 3},
+              {'id': 2, 'name': 'Sauvegardes', 'kind': 'email', 'assignee_id': null, 'active': false, 'last_at': null, 'last_text': '', 'url': 'http://cadence.local/api/hooks/${'b2' * 20}', 'email': '${'b2' * 20}@cadence.local', 'open': 0, 'total': 0},
+            ],
+            'smtp': null,
+          },
+        '/api/boot' => null,
+        _ => {'ok': true},
+      };
+    });
+    Shell.tab.value = 4;
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Supervision'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sondes'), findsOneWidget);
+    expect(find.text('http://cadence.local/api/hooks/$key'), findsOneWidget);
+    expect(find.text('Tâches confiées à Rado Be'), findsOneWidget);
+    expect(find.text('Reçu il y a 5 min : Tâche créée : Site boutique ne répond plus'), findsOneWidget);
+    expect(find.text('1 tâche en cours'), findsOneWidget);
+    // Source par e-mail : l'adresse e-mail, en pause, et la réception pas encore activée sur le serveur.
+    expect(find.text('${'b2' * 20}@cadence.local'), findsOneWidget);
+    expect(find.text('En pause'), findsOneWidget);
+    expect(find.text('Tâches confiées au responsable'), findsOneWidget);
+    expect(find.textContaining('SUPERVISION_SMTP_PORT=2525'), findsOneWidget);
+    expect(find.text('Rien reçu pour l’instant.'), findsOneWidget);
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.tap(find.byTooltip('Copier l’adresse').first);
+    await tester.pump();
+    expect(copied, 'http://cadence.local/api/hooks/$key');
+    expect(find.text('Adresse copiée.'), findsOneWidget);
+    await tester.tap(find.text('Comment le brancher').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Type « Webhook », URL : l’adresse ci-dessus'), findsOneWidget);
+
+    await tester.tap(find.text('Brancher un outil'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Nom'), 'Grafana prod');
+    await tester.tap(find.text('Uptime Kuma').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Grafana / Prometheus').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Le responsable'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rado Be').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Créer l’adresse'));
+    await tester.pumpAndSettle();
+    expect(sent, contains('POST /api/supervision {"name":"Grafana prod","kind":"grafana","assignee_id":2}'));
+    expect(find.text('Brancher un outil'), findsOneWidget, reason: 'le dialogue est fermé');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Tâche née d’une alerte : badge « Rétabli » et carte de l’alerte', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    final s = await _guichetState(
+        tasks: [task(9, 'Site boutique ne répond plus', prio: 4, due: today), task(10, 'Disque plein sur srv-erp', prio: 3, due: today)],
+        alerts: [{'task': 9, 'resolved': 1}, {'task': 10, 'resolved': 0}]);
+    s.api = _fakeApi((r) => switch (r.url.path) {
+          '/api/tasks/9' => {
+              'task': task(9, 'Site boutique ne répond plus', prio: 4, due: today),
+              'can': {'own': true, 'work': true, 'help': true},
+              'alert': {'source': 'Sondes', 'kind': 'kuma', 'count': 3, 'created_at': '2026-12-23T00:12:00Z', 'last_at': '2026-12-23T00:40:00Z', 'resolved_at': '2026-12-23T00:45:00Z'},
+              'spent': 0,
+            },
+          '/api/boot' => null,
+          _ => {'ok': true},
+        });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    expect(find.text('Rétabli'), findsOneWidget);
+    expect(find.text('Supervision'), findsOneWidget, reason: 'alerte en cours sur le disque');
+    await tester.tap(find.text('Site boutique ne répond plus'));
+    await tester.pumpAndSettle();
+    expect(find.text('Alerte de « Sondes »'), findsOneWidget);
+    expect(find.text('Uptime Kuma'), findsOneWidget);
+    expect(find.textContaining('3 fois, la dernière le '), findsOneWidget);
+    expect(find.textContaining(': vérifiez, puis terminez la tâche.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Tableau sur téléphone : recherche, bouton Filtres, panneau et puces des filtres actifs', (tester) async {
     tester.view.physicalSize = const Size(1179, 2556);
     tester.view.devicePixelRatio = 3;
@@ -617,7 +721,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const []}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -693,6 +797,7 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [],
     'notifs': [],
     'unread': 0,
     'tasks': tasks ?? [task(5, 'Écran qui clignote', due: today)],
+    'alerts': alerts,
     'templates': templates,
     'guichet': {
       'name': 'Service informatique',

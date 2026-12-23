@@ -8,6 +8,7 @@ import { Transform } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import nodemailer from 'nodemailer';
 import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
+import { parseAlerts, mailAlert, parseMail, startSmtp } from './supervision.js';
 
 const env = process.env;
 const PORT = Number(env.PORT || 3000);
@@ -106,6 +107,18 @@ CREATE TABLE IF NOT EXISTS feedback(
   comment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS feedback_date ON feedback(created_at);
 CREATE TABLE IF NOT EXISTS guest_links(token TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
+-- Supervision : chaque outil (Uptime Kuma, Zabbix, Grafana, e-mails de sauvegarde) a sa source et sa clé secrète ;
+-- chaque alerte reçue crée une tâche, ou complète celle déjà ouverte pour la même alerte.
+CREATE TABLE IF NOT EXISTS alert_sources(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL UNIQUE,
+  assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL, creator_id INTEGER NOT NULL REFERENCES users(id),
+  active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_at TEXT, last_text TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS alerts(
+  id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES alert_sources(id) ON DELETE CASCADE,
+  ref TEXT NOT NULL, title TEXT NOT NULL, task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  count INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_at TEXT NOT NULL, resolved_at TEXT);
+CREATE INDEX IF NOT EXISTS alerts_ref ON alerts(source_id, ref);
+CREATE INDEX IF NOT EXISTS alerts_task ON alerts(task_id);
 `);
 // Colonnes ajoutées après coup : on les crée sur une base existante.
 function addColumn(table, col, def) {
@@ -355,6 +368,9 @@ on('GET', '/api/boot', ({ user }) => {
     help: all("SELECT h.* FROM help h WHERE h.status IN('open','accepted') ORDER BY h.id DESC"),
     notifs: all('SELECT * FROM notifs WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id),
     unread: get('SELECT COUNT(*) n FROM notifs WHERE user_id=? AND read=0', user.id).n,
+    // Tâches nées d'une alerte de la supervision, et si l'alerte est rétablie depuis.
+    alerts: all(`SELECT a.task_id task, a.resolved_at IS NOT NULL resolved FROM alerts a JOIN tasks t ON t.id=a.task_id
+      WHERE a.id IN (SELECT MAX(id) FROM alerts WHERE task_id IS NOT NULL GROUP BY task_id) AND (t.status<>'done' OR t.done_at>?)`, since),
     requests: teamRequests(), guichet: {
       name: G.name, url: `${APP_URL}/guichet`,
       delais: [4, 3, 2, 1].map((p) => ({ priority: p, take: fmtDelay(G.delays[p].take, G.hours), fix: fmtDelay(G.delays[p].fix, G.hours) })),
@@ -377,6 +393,8 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
     asset: t.asset_id ? get('SELECT id,tag,kind,model,serial,holder,site,status,warranty FROM assets WHERE id=?', t.asset_id) : null,
     // Une tâche en cours montre les solutions déjà trouvées pour un problème proche.
     similar: t.status === 'done' ? [] : similarTo(t),
+    alert: get(`SELECT a.title, a.count, a.created_at, a.last_at, a.resolved_at, s.name source, s.kind FROM alerts a
+      JOIN alert_sources s ON s.id=a.source_id WHERE a.task_id=? ORDER BY a.id DESC LIMIT 1`, t.id) || null,
   };
 });
 
@@ -1153,6 +1171,122 @@ on('GET', '/api/solutions', ({ url }) => {
   return { solutions: found.slice(0, 50).map(([n, r]) => solutionView(r, n)), total: rows.length };
 });
 
+// ---------- Supervision : une alerte crée une tâche urgente ----------
+const TOOLS = { kuma: 'Uptime Kuma', zabbix: 'Zabbix', grafana: 'Grafana / Prometheus', json: 'Autre outil', email: 'E-mail' };
+const SMTP_IN = Number(env.SUPERVISION_SMTP_PORT || 0);
+const MAIL_DOMAIN = env.SUPERVISION_DOMAINE || new URL(APP_URL).hostname;
+const HOURLY_MAX = 20;
+const admin = (user) => { if (!isAdmin(user)) deny('Seul le responsable gère la supervision.'); };
+const source = (id) => get('SELECT * FROM alert_sources WHERE id=?', Number(id)) || (() => { throw new Err(404, 'Cette source n’existe plus.'); })();
+const seen = (src, text) => run('UPDATE alert_sources SET last_at=?, last_text=? WHERE id=?', now(), text.slice(0, 300), src.id);
+const sourceView = (s) => ({
+  id: s.id, name: s.name, kind: s.kind, assignee_id: s.assignee_id, active: !!s.active, created_at: s.created_at,
+  last_at: s.last_at, last_text: s.last_text, url: `${APP_URL}/api/hooks/${s.key}`, email: `${s.key}@${MAIL_DOMAIN}`,
+  open: get("SELECT COUNT(*) n FROM alerts a JOIN tasks t ON t.id=a.task_id WHERE a.source_id=? AND t.status<>'done'", s.id).n,
+  total: get('SELECT COUNT(*) n FROM alerts WHERE source_id=?', s.id).n,
+});
+// Personne qui reçoit les tâches de la source : celle choisie, sinon le responsable.
+const alertAssignee = (src) => (src.assignee_id && get('SELECT * FROM users WHERE id=? AND active=1', src.assignee_id))
+  || get("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1");
+
+// Une alerte : nouvelle tâche, ou la même alerte qui revient sur la tâche encore ouverte, ou son rétablissement.
+function receive(src, a) {
+  const last = get(`SELECT al.*, t.status task_status, t.assignee_id FROM alerts al LEFT JOIN tasks t ON t.id=al.task_id
+    WHERE al.source_id=? AND al.ref=? ORDER BY al.id DESC LIMIT 1`, src.id, a.ref);
+  const live = last?.task_id && last.task_status !== 'done' ? last : null;
+  if (a.state === 'resolved') {
+    if (!last || last.resolved_at) return { text: `Rétabli : ${a.title}` };
+    run('UPDATE alerts SET resolved_at=?, last_at=? WHERE id=?', now(), now(), last.id);
+    if (!live) return { text: `Rétabli : ${last.title}` };
+    log(live.task_id, null, `signale que c’est rétabli (${src.name})`);
+    notify([live.assignee_id], null, live.task_id, `Rétabli : ${live.title}. Vérifiez puis terminez la tâche.`);
+    return { task: live.task_id, text: `Rétabli : ${live.title}` };
+  }
+  // Même alerte, tâche pas encore terminée : on la complète, même si l'alerte s'était rétablie entre-temps.
+  if (live) {
+    const n = live.count + 1, back = !!live.resolved_at;
+    run('UPDATE alerts SET count=?, last_at=?, resolved_at=NULL WHERE id=?', n, now(), live.id);
+    const detail = a.message ? ` : ${a.message.split('\n')[0].slice(0, 200)}` : '';
+    log(live.task_id, null, `${back ? 'signale que l’alerte revient' : 'signale de nouveau l’alerte'} (${n} fois)${detail}`);
+    if (back) notify([live.assignee_id], null, live.task_id, `L’alerte revient : ${live.title}`);
+    return { task: live.task_id, text: `${back ? 'L’alerte revient' : 'Alerte répétée'} : ${live.title}` };
+  }
+  // Tâche terminée ou supprimée entre-temps : l'ancienne alerte est close, une nouvelle tâche s'ouvre.
+  if (last && !last.resolved_at) run('UPDATE alerts SET resolved_at=? WHERE id=?', now(), last.id);
+  if (get('SELECT COUNT(*) n FROM alerts WHERE source_id=? AND created_at>?', src.id, new Date(Date.now() - 36e5).toISOString()).n >= HOURLY_MAX) {
+    return { text: `Plus de ${HOURLY_MAX} alertes dans l’heure : « ${a.title} » n’a pas créé de tâche.` };
+  }
+  const to = alertAssignee(src);
+  const desc = `${a.message ? `${a.message}\n\n` : ''}Alerte reçue de « ${src.name} » (${TOOLS[src.kind]}), ${fmtWhen(now())}.`;
+  const id = Number(run(`INSERT INTO tasks(title,description,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?)`, a.title, desc, to.id, src.creator_id, a.priority, 30, today(), now(), now()).lastInsertRowid);
+  run('INSERT INTO alerts(source_id,ref,title,task_id,created_at,last_at) VALUES(?,?,?,?,?,?)', src.id, a.ref, a.title, id, now(), now());
+  log(id, null, `a créé la tâche à partir d’une alerte de « ${src.name} »`);
+  notify([to.id], null, id, `Alerte ${src.name} : ${a.title}`, desc);
+  return { task: id, text: `Tâche créée : ${a.title}` };
+}
+function receiveAll(src, list) {
+  const out = tx(() => {
+    const r = list.map((a) => receive(src, a));
+    if (r.length) seen(src, r.map((x) => x.text).join(' · '));
+    return r;
+  });
+  if (out.some((x) => x.task)) broadcast(out.find((x) => x.task).task);
+  return out;
+}
+
+on('POST', '/api/hooks/([0-9a-fA-F]{40})', ({ p, body }) => {
+  const src = get('SELECT * FROM alert_sources WHERE key=?', p[0].toLowerCase());
+  if (!src) throw new Err(404, 'Adresse de supervision inconnue.');
+  if (!src.active) throw new Err(403, 'Cette source est en pause dans Cadence.');
+  const r = parseAlerts(body);
+  if (r.test) { seen(src, 'Message de test reçu.'); broadcast(); return { ok: true, test: true }; }
+  const out = receiveAll(src, r.alerts);
+  return { ok: true, tasks: out.filter((x) => x.task).map((x) => x.task), results: out.map((x) => x.text) };
+}, { open: true });
+
+// E-mails : SUPERVISION_SMTP_PORT ouvre la réception ; l'adresse <clé>@… désigne la source.
+const mailSource = (addr) => get('SELECT * FROM alert_sources WHERE key=? AND active=1', String(addr).split('@')[0].trim().toLowerCase()) || null;
+if (SMTP_IN) {
+  startSmtp(SMTP_IN, {
+    host: MAIL_DOMAIN, accept: mailSource,
+    deliver: (sources, raw) => { const a = mailAlert(parseMail(raw)); for (const src of sources) receiveAll(src, [a]); },
+  });
+}
+
+on('GET', '/api/supervision', ({ user }) => {
+  admin(user);
+  return { sources: all('SELECT * FROM alert_sources ORDER BY name COLLATE NOCASE, id').map(sourceView), smtp: SMTP_IN ? { port: SMTP_IN, host: MAIL_DOMAIN } : null };
+});
+const sourceFields = (body, s = {}) => {
+  const n = { ...s };
+  if ('name' in body || !s.id) n.name = text(body.name, 'Nom', 80, true);
+  if ('kind' in body || !s.id) { if (!Object.hasOwn(TOOLS, body.kind)) throw new Err(400, 'Outil non valide.'); n.kind = body.kind; }
+  if ('assignee_id' in body) n.assignee_id = body.assignee_id ? activeUser(body.assignee_id).id : null;
+  if ('active' in body) n.active = body.active ? 1 : 0;
+  return n;
+};
+on('POST', '/api/supervision', ({ user, body }) => {
+  admin(user);
+  const n = sourceFields(body);
+  const id = Number(run('INSERT INTO alert_sources(name,kind,key,assignee_id,creator_id,created_at) VALUES(?,?,?,?,?,?)',
+    n.name, n.kind, crypto.randomBytes(20).toString('hex'), n.assignee_id ?? null, user.id, now()).lastInsertRowid);
+  return { ok: true, source: sourceView(source(id)) };
+});
+on('PATCH', '/api/supervision/(\\d+)', ({ user, p, body }) => {
+  admin(user);
+  const n = sourceFields(body, source(p[0]));
+  // Nouvelle clé : l'ancienne adresse cesse de marcher (à faire si elle a fuité).
+  if (body.new_key) n.key = crypto.randomBytes(20).toString('hex');
+  run('UPDATE alert_sources SET name=?, kind=?, assignee_id=?, active=?, key=? WHERE id=?', n.name, n.kind, n.assignee_id, n.active, n.key, n.id);
+  return { ok: true, source: sourceView(source(n.id)) };
+});
+on('DELETE', '/api/supervision/(\\d+)', ({ user, p }) => {
+  admin(user);
+  run('DELETE FROM alert_sources WHERE id=?', source(p[0]).id);
+  return { ok: true };
+});
+
 // ---------- Parc informatique ----------
 // Postes, imprimantes, caisses, switchs, onduleurs… avec le lieu, le numéro de série et la fin de garantie.
 // Les tâches s'y rattachent : la fiche d'un matériel montre l'historique de ses pannes.
@@ -1500,7 +1634,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     // Un en-tête propre à l'application bloque les requêtes forgées depuis un autre site.
-    if (req.method !== 'GET' && req.headers['x-app'] !== '1') throw new Err(403, 'Requête refusée.');
+    // Les outils de supervision (/api/hooks/<clé>) ne l'envoient pas : leur clé secrète en tient lieu.
+    if (req.method !== 'GET' && req.headers['x-app'] !== '1' && !pathName.startsWith('/api/hooks/')) throw new Err(403, 'Requête refusée.');
     const sid = /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1]
       || /^Bearer ([\w-]+)$/.exec(req.headers.authorization || '')?.[1];
     const session = sid ? sha(sid) : '';
@@ -1548,5 +1683,6 @@ setInterval(tick, 5 * 60e3);
 if (process.platform !== 'win32') process.on('SIGUSR2', tick);
 setInterval(() => { for (const r of streams.keys()) r.write(': ok\n\n'); }, 25e3);
 server.requestTimeout = 15 * 60e3; // connexions lentes : laisser le temps d'envoyer un fichier
-server.listen(PORT, () => console.log(`Tâches d’équipe : ${APP_URL} (port ${PORT}), e-mail ${mailer ? 'activé' : 'non configuré'}`));
+server.listen(PORT, () => console.log(`Tâches d’équipe : ${APP_URL} (port ${PORT}), e-mail ${mailer ? 'activé' : 'non configuré'}`
+  + `${SMTP_IN ? `, e-mails de supervision reçus sur le port ${SMTP_IN}` : ''}`));
 for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { db.close(); process.exit(0); });

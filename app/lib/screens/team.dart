@@ -8,6 +8,7 @@ import 'parc.dart';
 import 'report.dart';
 import 'shell.dart';
 import 'solutions.dart';
+import 'supervision.dart';
 
 class TeamView extends StatelessWidget {
   const TeamView({super.key});
@@ -57,6 +58,16 @@ class TeamView extends StatelessWidget {
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SolutionsScreen())),
                 ),
               ),
+              if (s.isAdmin)
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.monitor_heart_outlined),
+                    title: const Text('Supervision', style: TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: const Text('Uptime Kuma, Zabbix, Grafana, e-mails de sauvegarde : une panne crée sa tâche'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SupervisionScreen())),
+                  ),
+                ),
               // Sur grand écran, le parc a son onglet ; sur téléphone, il s'ouvre d'ici.
               if (MediaQuery.sizeOf(context).width < 840)
                 Card(

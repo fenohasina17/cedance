@@ -237,6 +237,57 @@ Quand une tâche est terminée, on note en une ligne comment on l'a résolue. La
 - **Déjà résolu** : sur une tâche en cours, l'application montre jusqu'à trois solutions de problèmes proches, juste sous la description. Il faut au moins deux mots du titre en commun (un seul si le titre n'a qu'un mot utile). Le même matériel du parc compte pour un mot. Les petits mots (« le », « sur », « de »…), les accents et les pluriels ne comptent pas.
 - **Rechercher** : Équipe › Base de connaissances. La recherche porte sur le titre, la solution, la description et le matériel (numéro et modèle). Chaque mot cherché doit s'y trouver, même tapé à moitié : « licen odoo » trouve « Licence Odoo refusée sur la caisse 1 ». Sans recherche, les 30 solutions les plus récentes s'affichent. Toucher une solution ouvre sa tâche.
 
+## Supervision
+
+Une alerte d'un outil de supervision, ou un e-mail d'échec de sauvegarde, crée toute seule une tâche urgente. Personne n'a besoin de la saisir, et la personne choisie est prévenue (cloche, push, e-mail).
+
+- **Où** : Équipe › Supervision, pour le responsable seulement. « Brancher un outil » crée une **adresse secrète** à coller dans l'outil. On choisit aussi qui reçoit les tâches : une personne de l'équipe, ou le responsable.
+- **Une nouvelle alerte** crée une tâche :
+  - échéance aujourd'hui, 30 min prévues, badge « Supervision » ;
+  - la priorité suit la gravité donnée par l'outil : urgente par défaut, haute pour un avertissement (« warning », « average »), normale pour une information ;
+  - la description contient le message de l'outil, et l'historique note que la supervision a créé la tâche.
+- **La même alerte qui revient** pendant que la tâche est ouverte ne crée pas de deuxième tâche. L'historique compte les répétitions.
+- **Rétabli** : quand l'outil annonce que c'est rétabli, la personne est prévenue et le badge devient « Rétabli ». La tâche reste à terminer : c'est le moment de noter la cause dans la base de connaissances. Si l'alerte revient avant, elle reprend la même tâche.
+- **Après la tâche terminée**, une nouvelle panne ouvre une nouvelle tâche.
+- **Garde-fou** : 20 nouvelles tâches par heure et par source au plus. Au-delà, l'alerte est notée sur la source, sans tâche.
+- **Messages d'essai** : le bouton « Tester » des outils ne crée rien. La source affiche « Message de test reçu ».
+- **Sécurité** : l'adresse sert de mot de passe. « Changer l'adresse » en crée une nouvelle et l'ancienne cesse de marcher. « Mettre en pause » refuse les alertes sans supprimer la source.
+
+### Brancher chaque outil
+
+- **Uptime Kuma** : Paramètres › Notifications › Configurer une notification. Type « Webhook », URL : l'adresse de la source, corps « application/json ». Cochez « Appliquer sur toutes les sondes existantes ». Une sonde en panne crée une tâche, et la même sonde de nouveau joignable la marque « Rétabli ».
+- **Grafana** : Alertes › Points de contact › Ajouter, intégration « Webhook », URL : l'adresse de la source. **Prometheus Alertmanager** : un `receiver` avec `webhook_configs: [{ url: '<adresse>' }]`. Chaque alerte du message devient une tâche, et l'étiquette `severity` donne la priorité.
+- **Zabbix** : Alertes › Types de média › Créer un type de média « Webhook ».
+  - Paramètres : `url` = l'adresse de la source, `event_id` = `{EVENT.ID}`, `status` = `{EVENT.STATUS}`, `severity` = `{EVENT.SEVERITY}`, `host` = `{HOST.NAME}`, `subject` = `{ALERT.SUBJECT}`, `message` = `{ALERT.MESSAGE}`.
+  - Script :
+
+    ```js
+    var p = JSON.parse(value), req = new HttpRequest();
+    req.addHeader('Content-Type: application/json');
+    var r = req.post(p.url, JSON.stringify({ id: p.event_id, status: p.status, severity: p.severity, host: p.host, title: p.subject, message: p.message }));
+    if (req.getStatus() >= 300) throw 'Cadence a répondu ' + req.getStatus() + ' : ' + r;
+    return 'OK';
+    ```
+
+  - Donnez ce média à l'utilisateur Zabbix qui reçoit les alertes. Dans l'action, gardez les messages de problème et de rétablissement : le même `{EVENT.ID}` relie les deux.
+- **Autre outil** : une requête `POST` en JSON à l'adresse de la source. Seul le titre ou le message est obligatoire. La même valeur de `id` relie l'alerte à son rétablissement (`"status": "resolved"`).
+
+  ```bash
+  curl -X POST -H 'Content-Type: application/json' \
+    -d '{"id": "nas-disque", "title": "Disque du NAS presque plein", "message": "Volume 1 à 95 %", "severity": "warning"}' \
+    https://cadence.exemple.mg/api/hooks/<clé>
+  ```
+
+- **E-mails des sauvegardes** (Synology Hyper Backup, Veeam, Proxmox, Windows…) :
+  - Ajoutez `SUPERVISION_SMTP_PORT=2525` dans `server/.env`. Le serveur reçoit alors les e-mails sur ce port, sans chiffrement. Avec Docker, publiez aussi le port dans `docker-compose.yml`.
+  - Dans l'outil de sauvegarde, réglez l'envoi des e-mails : serveur SMTP = le serveur Cadence, port 2525, sans chiffrement. Si un identifiant est exigé, n'importe lequel convient. Destinataire : l'adresse e-mail de la source.
+  - **Le sujet décide**, puis le début du texte si le sujet ne dit rien :
+    - « échec », « failed », « error », « erreur »… crée une tâche urgente ;
+    - « warning » ou « avertissement » crée une tâche haute ;
+    - « réussi », « success » ou « OK » marque comme rétablie l'alerte de la même sauvegarde (même sujet, sans les mots d'état ni les dates) ;
+    - un e-mail qui ne dit rien de tout ça crée une tâche urgente, par prudence.
+  - Ce port ne doit être joignable que depuis le réseau interne.
+
 ## Notifications push (facultatif)
 
 Sans cette configuration, tout fonctionne, mais sans push. Il faut un projet Firebase (gratuit pour cet usage).
