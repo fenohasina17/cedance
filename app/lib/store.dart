@@ -204,7 +204,11 @@ class AppState extends ChangeNotifier {
       t.creatorId == me.id ||
       boot!.help.any((h) => h.taskId == t.id && h.toId == me.id && h.status == 'accepted');
 
-  String kind(Task t) => t.projectId != null ? (projectName(t.projectId) ?? 'Projet') : (t.routineId != null ? 'Quotidienne' : '');
+  String kind(Task t) {
+    if (t.projectId != null) return projectName(t.projectId) ?? 'Projet';
+    if (t.routineId == null) return '';
+    return boot!.routines.where((r) => r.id == t.routineId).firstOrNull?.monthday != null ? 'Mensuelle' : 'Quotidienne';
+  }
 
   // ---------- Filtres du tableau, gardés entre deux lancements ----------
   String get filterWho => _prefs.getString('f_who') ?? '';

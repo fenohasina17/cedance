@@ -10,6 +10,7 @@ import nodemailer from 'nodemailer';
 import { parseHours, addWork, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, startSmtp } from './supervision.js';
 import { findMentions } from './mentions.js';
+import { repeatsOn, nextRun, remindOn, dueWord } from './repetition.js';
 import { findSecrets, maskSecrets, secretPreview, secretFile, textLike, SECRET_LABELS } from './secrets.js';
 import { lastWorkday, officeOf, isOffice, officeLabel, onCallAt, onCallUntil, schedule, startFor, rotationBetween, swapRange, timeText } from './astreinte.js';
 
@@ -145,6 +146,10 @@ addColumn('requests', 'taken_at', 'TEXT');
 addColumn('requests', 'sla_alert', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('tasks', 'asset_id', 'INTEGER REFERENCES assets(id) ON DELETE SET NULL');
 addColumn('tasks', 'solution', "TEXT NOT NULL DEFAULT ''");
+// Le rappel de la veille : l'échéance pour laquelle il est parti (changer l'échéance en permet un nouveau).
+addColumn('tasks', 'reminded', 'TEXT');
+// Tâche répétée chaque mois : le jour du mois (1 à 31) ; vide pour une répétition à la semaine.
+addColumn('routines', 'monthday', 'INTEGER');
 // Astreinte : par défaut, une panne réveille la personne de garde ; un échec de sauvegarde par e-mail attend le matin.
 if (!db.prepare('PRAGMA table_info(alert_sources)').all().some((c) => c.name === 'oncall')) {
   addColumn('alert_sources', 'oncall', 'INTEGER NOT NULL DEFAULT 1');
@@ -320,15 +325,15 @@ const project = (id) => {
   return p.id;
 };
 
-// ---------- Tâches quotidiennes ----------
+// ---------- Tâches répétées : chaque semaine certains jours, ou chaque mois ----------
 function spawnRoutines() {
-  const d = today(), dow = String(new Date().getDay());
+  const d = today(), now_ = new Date();
   let made = 0;
   for (const r of all('SELECT r.* FROM routines r JOIN users u ON u.id=r.assignee_id WHERE r.active=1 AND u.active=1')) {
-    if (!r.days.includes(dow)) continue;
+    if (!repeatsOn(r, now_)) continue;
     const res = run(`INSERT OR IGNORE INTO tasks(title,description,routine_id,assignee_id,creator_id,priority,minutes,due,created_at,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,?)`, r.title, r.description, r.id, r.assignee_id, r.creator_id, r.priority, r.minutes, d, now(), now());
-    if (res.changes) { made++; log(Number(res.lastInsertRowid), null, 'Créée automatiquement (tâche quotidienne)'); }
+    if (res.changes) { made++; log(Number(res.lastInsertRowid), null, `Créée automatiquement (tâche ${r.monthday ? 'mensuelle' : 'quotidienne'})`); }
   }
   return made;
 }
@@ -338,9 +343,32 @@ function backup() {
   db.prepare('VACUUM INTO ?').run(f);
   for (const old of fs.readdirSync(BACKUPS).filter((n) => /^taches-.*\.db$/.test(n)).sort().slice(0, -14)) fs.rmSync(path.join(BACKUPS, old));
 }
+// ---------- Rappel la veille de l'échéance ----------
+// Pendant les heures de bureau du dernier jour de bureau avant l'échéance (la veille, ou le vendredi pour
+// un lundi), la personne assignée reçoit un rappel : un seul par échéance, un seul message pour plusieurs
+// tâches. Une tâche créée le jour même n'en a pas : on vient d'en parler. RAPPEL_VEILLE=0 les arrête.
+const REMIND = env.RAPPEL_VEILLE !== '0';
+function dueReminders(t = new Date()) {
+  if (!REMIND || !isOffice(t, OFFICE)) return false;
+  const day = today(t), start = new Date(`${day}T00:00:00`).toISOString();
+  const l = all(`SELECT t.id, t.title, t.due, t.assignee_id FROM tasks t JOIN users u ON u.id=t.assignee_id
+    WHERE t.status<>'done' AND u.active=1 AND t.due>? AND t.due<=? AND t.created_at<? AND (t.reminded IS NULL OR t.reminded<>t.due)
+    ORDER BY t.due, t.priority DESC, t.id`, day, today(new Date(t.getTime() + 8 * 864e5)), start)
+    .filter((x) => today(remindOn(x.due, OFFICE.days)) === day);
+  for (const g of Map.groupBy(l, (x) => `${x.assignee_id}|${x.due}`).values()) {
+    const when = dueWord(g[0].due, t), names = g.map((x) => `« ${x.title} »`);
+    notify([g[0].assignee_id], null, g.length === 1 ? g[0].id : null, g.length === 1
+      ? `Rappel : ${names[0]} est à faire pour ${when}`
+      : `Rappel : ${g.length} tâches sont à faire pour ${when} : ${names.slice(0, -1).join(', ')} et ${names.at(-1)}`);
+    for (const x of g) run('UPDATE tasks SET reminded=? WHERE id=?', x.due, x.id);
+  }
+  return l.length > 0;
+}
+
 function tick() {
   try {
     if (spawnRoutines()) broadcast();
+    if (dueReminders()) broadcast();
     run('DELETE FROM sessions WHERE expires<?', Date.now());
     run('DELETE FROM guest_links WHERE expires<?', Date.now());
     if (slaAlerts()) broadcast();
@@ -1004,14 +1032,18 @@ on('POST', '/api/tasks', ({ user, body }) => tx(() => {
   const title = text(body.title, 'Titre', 200, true), desc = text(body.description, 'Description', 10000);
   const prio = int(body.priority ?? 2, 'Priorité', 1, 4), min = int(body.minutes ?? 0, 'Durée', 0, 600000);
   const steps = stepList(body.steps);
-  if (body.days !== undefined && steps.length) throw new Err(400, 'Les étapes ne s’appliquent pas aux tâches quotidiennes.');
-  if (body.days !== undefined) { // tâche quotidienne
-    const days = [...new Set(String(body.days))].filter((c) => '0123456'.includes(c)).sort().join('');
-    if (!days) throw new Err(400, 'Choisissez au moins un jour de la semaine.');
-    run('INSERT INTO routines(title,description,days,assignee_id,creator_id,priority,minutes) VALUES(?,?,?,?,?,?,?)', title, desc, days, a.id, user.id, prio, min);
+  const repeat = body.days !== undefined || body.monthday !== undefined;
+  if (repeat && steps.length) throw new Err(400, 'Les étapes ne s’appliquent pas aux tâches répétées.');
+  if (repeat) { // tâche répétée : chaque semaine certains jours (days), ou chaque mois le même jour (monthday)
+    if (body.days !== undefined && body.monthday !== undefined) throw new Err(400, 'Choisissez des jours de la semaine ou un jour du mois, pas les deux.');
+    const monthday = body.monthday === undefined ? null : int(body.monthday, 'Jour du mois', 1, 31);
+    const days = monthday ? '' : [...new Set(String(body.days))].filter((c) => '0123456'.includes(c)).sort().join('');
+    if (!monthday && !days) throw new Err(400, 'Choisissez au moins un jour de la semaine.');
+    run('INSERT INTO routines(title,description,days,monthday,assignee_id,creator_id,priority,minutes) VALUES(?,?,?,?,?,?,?,?)',
+      title, desc, days, monthday, a.id, user.id, prio, min);
     spawnRoutines();
-    notify([a.id], user, null, `${user.name} vous a confié une tâche quotidienne : ${title}`);
-    return { ok: true };
+    notify([a.id], user, null, `${user.name} vous a confié une tâche ${monthday ? 'mensuelle' : 'quotidienne'} : ${title}`);
+    return { ok: true, next: today(nextRun({ days, monthday })) };
   }
   const gear = assetRef(body.asset_id);
   const id = Number(run(`INSERT INTO tasks(title,description,project_id,assignee_id,creator_id,priority,minutes,due,asset_id,created_at,updated_at)

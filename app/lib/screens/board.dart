@@ -31,7 +31,7 @@ List<_Filter> _filters(AppState s) {
     (key: 'prio', label: 'Priorité', value: s.filterPrio, items: [('', 'Toutes'), for (final p in [4, 3, 2, 1]) ('$p', prioLabels[p]!)]),
     (key: 'type', label: 'Type', value: s.filterType, items: [
       ('', 'Tous'),
-      ('q', 'Quotidiennes'),
+      ('q', 'Répétées'),
       ('s', 'Ponctuelles'),
       for (final p in s.boot!.projects.where((p) => !p.archived)) ('${p.id}', 'Projet : ${p.name}'),
     ]),

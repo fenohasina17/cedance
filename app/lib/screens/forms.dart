@@ -160,12 +160,14 @@ class _TaskForm extends StatefulWidget {
 
 class _TaskFormState extends State<_TaskForm> {
   final _title = TextEditingController(), _desc = TextEditingController();
-  late String _kind = widget.projectId != null ? 'p' : 's'; // s ponctuelle, p projet, q quotidienne
+  late String _kind = widget.projectId != null ? 'p' : 's'; // s ponctuelle, p projet, q répétée
   int? _project;
   late int _assignee = Store.read(context).me.id;
   int _prio = 2, _minutes = 0;
   String? _due;
   final Set<int> _days = {1, 2, 3, 4, 5};
+  bool _monthly = false; // répétée chaque mois, au lieu de certains jours de la semaine
+  int _monthday = DateTime.now().day;
   bool _busy = false;
   Template? _tpl;
   List<String> _steps = [];
@@ -202,7 +204,7 @@ class _TaskFormState extends State<_TaskForm> {
   Future<void> _save() async {
     if (_title.text.trim().isEmpty) return toast(context, 'Titre : champ obligatoire.');
     if (_kind == 'p' && _project == null) return toast(context, 'Choisissez un projet.');
-    if (_kind == 'q' && _days.isEmpty) return toast(context, 'Choisissez au moins un jour de la semaine.');
+    if (_kind == 'q' && !_monthly && _days.isEmpty) return toast(context, 'Choisissez au moins un jour de la semaine.');
     setState(() => _busy = true);
     final body = <String, dynamic>{
       'title': _title.text,
@@ -210,7 +212,7 @@ class _TaskFormState extends State<_TaskForm> {
       'assignee_id': _assignee,
       'priority': _prio,
       'minutes': _minutes,
-      if (_kind == 'q') 'days': _days.join() else 'due': _due,
+      if (_kind == 'q' && _monthly) 'monthday': _monthday else if (_kind == 'q') 'days': _days.join() else 'due': _due,
       if (_kind == 'p') 'project_id': _project,
       if (_kind != 'q' && _steps.isNotEmpty) 'steps': _steps,
       if (_tpl != null) 'template_id': _tpl!.id,
@@ -218,9 +220,13 @@ class _TaskFormState extends State<_TaskForm> {
     };
     final n = _kind == 'q' ? 0 : _steps.length;
     final ok = await run(context, (a) => a.post('/api/tasks', body),
-        ok: _kind == 'q' ? 'Tâche quotidienne créée.' : (n > 0 ? 'Tâche créée avec $n ${plural(n, 'étape')}.' : 'Tâche créée.'));
+        ok: _kind == 'q' ? null : (n > 0 ? 'Tâche créée avec $n ${plural(n, 'étape')}.' : 'Tâche créée.'));
     if (!mounted) return;
     setState(() => _busy = false);
+    final st = Store.read(context);
+    if (ok && _kind == 'q' && st.lastResult is Map && (st.lastResult as Map)['next'] is String) {
+      toast(context, firstRunText((st.lastResult as Map)['next'], st.boot!.today));
+    }
     if (ok) Navigator.pop(context);
   }
 
@@ -251,7 +257,7 @@ class _TaskFormState extends State<_TaskForm> {
       if (_steps.isNotEmpty) ...[
         _gap,
         if (_kind == 'q')
-          Text('Les étapes du modèle ne s’appliquent pas aux tâches quotidiennes.',
+          Text('Les étapes du modèle ne s’appliquent pas aux tâches répétées.',
               style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant))
         else
           _StepsPreview(_steps, onRemove: (i) => setState(() => _steps.removeAt(i))),
@@ -261,7 +267,7 @@ class _TaskFormState extends State<_TaskForm> {
         segments: const [
           ButtonSegment(value: 's', label: Text('Ponctuelle')),
           ButtonSegment(value: 'p', label: Text('Projet')),
-          ButtonSegment(value: 'q', label: Text('Quotidienne')),
+          ButtonSegment(value: 'q', label: Text('Répétée')),
         ],
         selected: {_kind},
         onSelectionChanged: (v) => setState(() => _kind = v.first),
@@ -278,16 +284,38 @@ class _TaskFormState extends State<_TaskForm> {
                 onChanged: (v) => setState(() => _project = v),
               ),
       if (_kind == 'q') ...[
-        const Text('Se répète le', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 6),
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          for (final (d, l) in weekDays)
-            FilterChip(
-              label: Text(l),
-              selected: _days.contains(d),
-              onSelected: (v) => setState(() => v ? _days.add(d) : _days.remove(d)),
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('Chaque semaine')),
+            ButtonSegment(value: true, label: Text('Chaque mois')),
+          ],
+          selected: {_monthly},
+          onSelectionChanged: (v) => setState(() => _monthly = v.first),
+        ),
+        _gap,
+        if (_monthly)
+          DropdownButtonFormField<int>(
+            key: ValueKey('jour-$_monthday'),
+            initialValue: _monthday,
+            decoration: InputDecoration(
+              labelText: 'Jour du mois',
+              helperText: _monthday > 28 ? 'Les mois plus courts, ce sera le dernier jour du mois.' : null,
             ),
-        ]),
+            items: [for (var d = 1; d <= 31; d++) DropdownMenuItem(value: d, child: Text(d == 1 ? 'Le 1er' : 'Le $d'))],
+            onChanged: (v) => setState(() => _monthday = v ?? _monthday),
+          )
+        else ...[
+          const Text('Se répète le', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final (d, l) in weekDays)
+              FilterChip(
+                label: Text(l),
+                selected: _days.contains(d),
+                onSelected: (v) => setState(() => v ? _days.add(d) : _days.remove(d)),
+              ),
+          ]),
+        ],
       ],
       if (_kind != 'q') DateField(label: 'Échéance', value: _due, onChanged: (v) => setState(() => _due = v)),
       _gap,

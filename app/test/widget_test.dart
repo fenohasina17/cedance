@@ -4,6 +4,7 @@ import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
 import 'package:cadence/mentions.dart';
 import 'package:cadence/models.dart';
+import 'package:cadence/screens/forms.dart';
 import 'package:cadence/screens/point.dart';
 import 'package:cadence/screens/report.dart';
 import 'package:cadence/screens/shell.dart';
@@ -1085,6 +1086,59 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Tâches répétées : chaque mois le même jour, dans le formulaire et la liste', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    Map<String, dynamic> routine(int id, String title, {String days = '', int? monthday}) =>
+        {'id': id, 'title': title, 'description': '', 'days': days, 'monthday': monthday, 'assignee_id': 2, 'creator_id': 1, 'priority': 2, 'minutes': 60};
+    final s = await _guichetState(
+      routines: [routine(1, 'Relevé des onduleurs', days: '135'), routine(2, 'Test de restauration', monthday: 5)],
+      tasks: [task(5, 'Test de restauration')..['routine_id'] = 2, task(6, 'Relevé des onduleurs')..['routine_id'] = 1],
+    );
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method == 'POST' && r.url.path == '/api/tasks') {
+        sent.add(r.body);
+        return {'ok': true, 'next': '2027-01-05'};
+      }
+      return null;
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    // La tâche du mois se dit « Mensuelle » ; celle de la semaine reste « Quotidienne ».
+    expect(s.kind(s.boot!.tasks.firstWhere((t) => t.id == 5)), 'Mensuelle');
+    expect(s.kind(s.boot!.tasks.firstWhere((t) => t.id == 6)), 'Quotidienne');
+
+    // Projets : la liste dit quand chacune revient.
+    Shell.tab.value = 3;
+    await tester.pumpAndSettle();
+    expect(find.text('Tâches répétées'), findsOneWidget);
+    expect(find.text('Rado Be, le 5 de chaque mois, 1 h'), findsOneWidget);
+    expect(find.text('Rado Be, lun mer ven, 1 h'), findsOneWidget);
+
+    // Le formulaire : Répétée, Chaque mois, le jour du mois ; la réponse dit quand arrive la première.
+    newTask(tester.element(find.byType(Shell)));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Titre'), 'Rapport mensuel');
+    await tester.tap(find.text('Répétée'));
+    await tester.pumpAndSettle();
+    expect(find.text('Se répète le'), findsOneWidget);
+    await tester.tap(find.text('Chaque mois'));
+    await tester.pumpAndSettle();
+    expect(find.text('Se répète le'), findsNothing);
+    expect(find.text('Jour du mois'), findsOneWidget);
+    await tester.ensureVisible(find.text('Créer la tâche'));
+    await tester.tap(find.text('Créer la tâche'));
+    await tester.pumpAndSettle();
+    final body = jsonDecode(sent.single) as Map;
+    expect(body['monthday'], DateTime.now().day, reason: 'par défaut, le jour d’aujourd’hui');
+    expect(body.containsKey('days') || body.containsKey('due'), isFalse);
+    expect(find.text('Tâche répétée créée : la première arrivera le mardi 5 janvier.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {
     tester.view.physicalSize = const Size(768, 1024);
     tester.view.devicePixelRatio = 1;
@@ -1145,7 +1199,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0, List<Map<String, dynamic>> routines = const []}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -1217,7 +1271,7 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [],
       },
     ],
     'projects': [],
-    'routines': [],
+    'routines': routines,
     'help': [],
     'notifs': [],
     'unread': 0,

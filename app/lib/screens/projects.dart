@@ -64,15 +64,15 @@ class ProjectsView extends StatelessWidget {
                     : CardList(children: [for (final p in live) row(p)]),
               ),
               Section(
-                'Tâches quotidiennes',
+                'Tâches répétées',
                 child: b.routines.isEmpty
-                    ? const EmptyBox('Aucune tâche quotidienne. Une tâche quotidienne se recrée toute seule les jours choisis.')
+                    ? const EmptyBox('Aucune tâche répétée. Elle se recrée toute seule : chaque semaine les jours choisis, ou chaque mois le même jour.')
                     : CardList(children: [
                         for (final r in b.routines)
                           ListTile(
                             leading: PrioritySignal(r.priority),
                             title: Text(r.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                            subtitle: Text('${s.user(r.assigneeId).name}, ${days(r.days)}${r.minutes > 0 ? ', ${dur(r.minutes)}' : ''}'),
+                            subtitle: Text('${s.user(r.assigneeId).name}, ${r.monthday != null ? monthdayLabel(r.monthday!) : days(r.days)}${r.minutes > 0 ? ', ${dur(r.minutes)}' : ''}'),
                             trailing: mine(r.creatorId)
                                 ? OutlinedButton(
                                     onPressed: () async {

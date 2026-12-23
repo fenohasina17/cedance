@@ -63,12 +63,16 @@ class Routine {
         title = _s(j['title']),
         description = _s(j['description']),
         days = _s(j['days']),
+        monthday = _in(j['monthday']),
         assigneeId = _i(j['assignee_id']),
         creatorId = _i(j['creator_id']),
         priority = _i(j['priority']),
         minutes = _i(j['minutes']);
   final int id, assigneeId, creatorId, priority, minutes;
   final String title, description, days;
+
+  /// Répétée chaque mois ce jour-là (1 à 31) ; null pour une répétition à la semaine.
+  final int? monthday;
 }
 
 /// Modèle de procédure (« Arrivée d’un employé ») : une tâche type et ses étapes.
