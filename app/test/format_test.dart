@@ -37,4 +37,12 @@ void main() {
     expect(u.isAdmin, isTrue);
     expect(u.initials, 'JR');
   });
+
+  test('Tâches répétées : « le 5 de chaque mois », et quand arrive la première', () {
+    expect(monthdayLabel(1), 'le 1er de chaque mois');
+    expect(monthdayLabel(5), 'le 5 de chaque mois');
+    expect(monthdayLabel(31), 'le 31 de chaque mois (ou le dernier jour)');
+    expect(firstRunText('2026-12-23', '2026-12-23'), 'Tâche répétée créée : la première est pour aujourd’hui.');
+    expect(firstRunText('2027-01-05', '2026-12-23'), 'Tâche répétée créée : la première arrivera le mardi 5 janvier.');
+  });
 }

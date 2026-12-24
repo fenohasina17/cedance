@@ -111,6 +111,18 @@ Finir avant de commencer : une personne qui mène trois tâches à la fois les t
 - **En commençant une tâche de trop**, un message le dit tout de suite. Une tâche commence quand on la déplace sur « En cours », qu'on lance son chronomètre, qu'on coche une de ses étapes ou qu'on règle son avancement. Si le responsable confie une tâche en cours à quelqu'un, c'est la charge de la personne qui la reçoit qui compte.
 - **Réglage** : `LIMITE_EN_COURS` dans `server/.env` (3 par défaut, `0` pour ne pas avoir de limite).
 
+## Tâches répétées et rappel la veille
+
+- **Répéter une tâche** : dans « Nouvelle tâche », choisissez « Répétée », puis :
+  - **Chaque semaine** : les jours choisis, par exemple du lundi au vendredi pour le contrôle des sauvegardes de la nuit.
+  - **Chaque mois** : le même jour, par exemple le 5 pour le test de restauration ou la vérification des licences. Le 29, le 30 ou le 31 devient le dernier jour d'un mois plus court.
+- La tâche se recrée toute seule, une fois par jour prévu. Après la création, l'application dit quand arrive la première. Projets › Tâches répétées montre quand chacune revient ; l'auteur ou le responsable peut l'arrêter. Une tâche du mois porte l'étiquette « Mensuelle ».
+- **Rappel la veille de l'échéance** : la personne assignée reçoit « Rappel : « … » est à faire pour demain » (application, push et e-mail).
+  - Il part pendant les heures de bureau du dernier jour de bureau avant l'échéance : la veille, ou le vendredi pour une tâche à rendre le lundi. Les jours de bureau sont ceux de l'astreinte (`BUREAU_JOURS`, sinon ceux du guichet).
+  - Un seul rappel par échéance, et un seul message quand plusieurs tâches tombent le même jour. Changer l'échéance permet un nouveau rappel.
+  - Pas de rappel pour une tâche déjà terminée, ni pour une tâche créée le jour même : on vient d'en parler.
+  - `RAPPEL_VEILLE=0` arrête les rappels.
+
 ## Mentions @Prénom
 
 Dans la discussion d'une tâche, `@Lova` prévient Lova, même si elle ne suit pas encore la tâche.
@@ -223,7 +235,7 @@ Pour les travaux qui reviennent (arrivée d'un employé, installation d'une cais
 - **Utiliser** : depuis la liste (« Utiliser »), ou dans « Nouvelle tâche » avec le champ « Partir d'un modèle ». Le modèle remplit le titre, la description, la priorité, la durée et les étapes. On peut retirer une étape avant de créer la tâche. L'historique de la tâche indique le modèle utilisé.
 - **Créer un modèle** : « Nouveau modèle » (une étape par ligne), ou depuis une tâche déjà bien faite, avec le bouton « Enregistrer comme modèle » de sa fiche.
 - **Droits** : chaque membre peut créer un modèle. Seuls son auteur et le responsable peuvent le modifier ou le supprimer. Supprimer un modèle ne touche pas aux tâches déjà créées.
-- Les étapes ne s'appliquent pas aux tâches quotidiennes.
+- Les étapes ne s'appliquent pas aux tâches répétées.
 
 ## Parc informatique
 

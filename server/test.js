@@ -7,6 +7,8 @@ import http from 'node:http'; import crypto from 'node:crypto';
 import { parseHours, addWork, workBetween, parseDelay, parseDelays, fmtDelay, delayState } from './agenda.js';
 import { parseAlerts, mailAlert, parseMail, priorityOf } from './supervision.js';
 import { findMentions } from './mentions.js';
+import { repeatsOn, nextRun, remindOn, dueWord } from './repetition.js';
+import { DatabaseSync } from 'node:sqlite';
 import { findSecrets, maskSecrets, secretPreview, secretFile } from './secrets.js';
 import { lastWorkday, officeOf, isOffice, officeLabel, shiftStart, startFor, onCallAt, onCallUntil, schedule, rotationBetween, swapRange, timeText } from './astreinte.js';
 import nodemailer from 'nodemailer';
@@ -48,11 +50,12 @@ fs.writeFileSync(path.join(dir, 'fcm.json'), JSON.stringify({ project_id: 'demo'
 const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg', ADMIN_PASSWORD: 'motdepasse1', SMTP_HOST: '127.0.0.1', SMTP_PORT: 3918, MAIL_FROM: 'app@t.mg', MAX_FILE_MB: 1, SUPERVISION_SMTP_PORT: 3920, BUREAU_JOURS: OFF_DAY, CORS_ORIGINS: 'http://localhost:5555', FCM_SERVICE_ACCOUNT: path.join(dir, 'fcm.json'), FCM_API_URL: 'http://127.0.0.1:3919', GUICHET_HEURES: '00:00-24:00', GUICHET_JOURS: '0123456', GUICHET_DOMAINES: 't.mg' }, stdio: ['ignore', 'inherit', 'inherit'] });
 after(() => { srv.kill(); smtp.close(); fcm.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-const client = () => { let cookie = ''; return async (m, u, b, raw, h = { 'X-App': '1' }) => {
-  const r = await fetch(base + u, { method: m, headers: { ...h, cookie }, body: raw ? b : b && JSON.stringify(b) });
+const clientAt = (url) => () => { let cookie = ''; return async (m, u, b, raw, h = { 'X-App': '1' }) => {
+  const r = await fetch(url + u, { method: m, headers: { ...h, cookie }, body: raw ? b : b && JSON.stringify(b) });
   if (r.headers.get('set-cookie')) cookie = r.headers.get('set-cookie').split(';')[0];
   const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; }
   return { s: r.status, j, h: r.headers }; }; };
+const client = clientAt(base);
 async function member(chef, name, mail) {
   const r = await chef('POST', '/api/users', { name, email: mail }); const c = client();
   assert.equal((await c('POST', '/api/login', { email: mail, password: r.j.password })).s, 200);
@@ -1216,4 +1219,107 @@ test('mentions : la personne mentionnée est alertée, puis suit la discussion',
   assert.deepEqual((await chef('POST', `/api/tasks/${t}/comments`, { body: '@Mamy tu as fini ?' })).j.mentioned, []);
   // Les cinq messages sont aussi partis par e-mail à Nirina, qui suit la discussion.
   await wait(() => mails.filter((m) => /nirina@t\.mg/.test(m)).length === 5);
+});
+
+test('tâches répétées : chaque semaine ou chaque mois, et le jour du rappel', () => {
+  const d = (x) => new Date(`${x}T10:00:00`);
+  const ymd = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  assert.ok(repeatsOn({ days: '135' }, d('2026-12-21')), 'le lundi');
+  assert.ok(!repeatsOn({ days: '135' }, d('2026-12-22')));
+  assert.ok(repeatsOn({ days: '', monthday: 5 }, d('2027-01-05')));
+  assert.ok(!repeatsOn({ days: '', monthday: 5 }, d('2027-01-06')));
+  // Le 31 devient le dernier jour d'un mois plus court, années bissextiles comprises.
+  assert.ok(repeatsOn({ monthday: 31 }, d('2027-02-28')));
+  assert.ok(!repeatsOn({ monthday: 31 }, d('2028-02-28')));
+  assert.ok(repeatsOn({ monthday: 31 }, d('2028-02-29')));
+  assert.ok(repeatsOn({ monthday: 31 }, d('2027-04-30')));
+  assert.equal(ymd(nextRun({ monthday: 5 }, d('2027-01-06'))), '2027-02-05');
+  assert.equal(ymd(nextRun({ days: '1' }, d('2026-12-23'))), '2026-12-28');
+  assert.equal(ymd(nextRun({ days: '3' }, d('2026-12-23'))), '2026-12-23', 'ce jour compris');
+  // Le rappel part la veille, ou le vendredi pour un lundi ou un dimanche (bureau du lundi au vendredi).
+  assert.equal(ymd(remindOn('2026-12-24', '12345')), '2026-12-23');
+  assert.equal(ymd(remindOn('2026-12-28', '12345')), '2026-12-25');
+  assert.equal(ymd(remindOn('2026-12-27', '12345')), '2026-12-25');
+  assert.equal(dueWord('2026-12-24', d('2026-12-23')), 'demain');
+  assert.equal(dueWord('2026-12-28', d('2026-12-25')), 'lundi');
+});
+
+test('tâches répétées : chaque mois le même jour', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const day = (n) => new Date(Date.now() + 3 * 36e5 + n * 864e5).toISOString().slice(0, 10); // Madagascar
+  const dom = Number(day(0).slice(8));
+  const mine = async (title) => (await chef('GET', '/api/boot')).j.tasks.filter((t) => t.title === title);
+
+  // Le jour choisi est aujourd'hui : la tâche du mois est créée tout de suite.
+  let r = await chef('POST', '/api/tasks', { title: 'Test de restauration des sauvegardes', monthday: dom, minutes: 60 });
+  assert.equal(r.s, 200);
+  assert.equal(r.j.next, day(0));
+  const [made] = await mine('Test de restauration des sauvegardes');
+  assert.equal(made.due, day(0));
+  const b = (await chef('GET', '/api/boot')).j;
+  const rt = b.routines.find((x) => x.title === 'Test de restauration des sauvegardes');
+  assert.deepEqual([rt.monthday, rt.days, made.routine_id], [dom, '', rt.id]);
+  assert.equal((await chef('GET', `/api/tasks/${made.id}`)).j.history.at(-1).text, 'Créée automatiquement (tâche mensuelle)');
+  srv.kill('SIGUSR2'); await new Promise((res) => setTimeout(res, 300));
+  assert.equal((await mine('Test de restauration des sauvegardes')).length, 1, 'une seule par mois');
+
+  // Un autre jour : rien aujourd'hui, et la réponse dit quand elle viendra.
+  const other = dom === 1 ? 2 : 1;
+  r = await chef('POST', '/api/tasks', { title: 'Rapport mensuel', monthday: other });
+  assert.ok(r.j.next > day(0) && r.j.next.endsWith(`-0${other}`), r.j.next);
+  assert.deepEqual(await mine('Rapport mensuel'), []);
+  // Chaque semaine : la réponse dit aussi quand.
+  assert.equal((await chef('POST', '/api/tasks', { title: 'Relevé des onduleurs', days: '0123456' })).j.next, day(0));
+
+  for (const [body, re] of [
+    [{ monthday: 0 }, /Jour du mois/], [{ monthday: 32 }, /Jour du mois/],
+    [{ monthday: 3, days: '1' }, /pas les deux/], [{ monthday: 3, steps: ['a'] }, /étapes/],
+  ]) assert.match((await chef('POST', '/api/tasks', { title: 'x', ...body })).j.error, re);
+});
+
+test('rappel la veille : un message par personne et par échéance, aux heures de bureau', async () => {
+  // Un second serveur, ouvert tous les jours et à toute heure : le rappel peut partir maintenant.
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'taches-')), base2 = 'http://127.0.0.1:3921';
+  const srv2 = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: 3921, DATA_DIR: dir2, TZ: 'Indian/Antananarivo', ADMIN_NAME: 'Chef', ADMIN_EMAIL: 'chef@t.mg',
+    ADMIN_PASSWORD: 'motdepasse1', BUREAU_JOURS: '0123456', BUREAU_HEURES: '00:00-24:00' }, stdio: ['ignore', 'inherit', 'inherit'] });
+  try {
+    await wait(() => fetch(`${base2}/healthz`).then((r) => r.ok).catch(() => false));
+    const at = clientAt(base2), chef = at(), zo = at();
+    assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse1' })).s, 200);
+    await chef('POST', '/api/password', { current: 'motdepasse1', password: 'motdepasse2' });
+    const pw = (await chef('POST', '/api/users', { name: 'Zo', email: 'zo@t.mg' })).j.password;
+    await zo('POST', '/api/login', { email: 'zo@t.mg', password: pw });
+    await zo('POST', '/api/password', { current: pw, password: 'nouveaumdp1' });
+    const zoId = (await zo('GET', '/api/boot')).j.me.id;
+    const day = (n) => new Date(Date.now() + 3 * 36e5 + n * 864e5).toISOString().slice(0, 10); // Madagascar
+    const mk = async (title, due, extra = {}) => (await chef('POST', '/api/tasks', { title, due, assignee_id: zoId, ...extra })).j.id;
+    await mk('Changer le toner', day(1));
+    await mk('Renouveler le certificat', day(1), { priority: 3 });
+    const cables = await mk('Commander des câbles', day(2));
+    const fini = await mk('Déjà fini', day(1));
+    await chef('PATCH', `/api/tasks/${fini}`, { status: 'done' });
+    await mk('Pour aujourd’hui', day(0));
+    const prep = (await chef('POST', '/api/tasks', { title: 'Préparer la réunion', due: day(1) })).j.id;
+    // Une tâche créée le jour même n'a pas de rappel : on vient d'en parler. Les autres datent d'hier.
+    const db = new DatabaseSync(path.join(dir2, 'taches.db'));
+    db.prepare("UPDATE tasks SET created_at='2020-01-01T00:00:00.000Z'").run();
+    db.close();
+    await mk('Créée aujourd’hui', day(1));
+    const tick = async () => { srv2.kill('SIGUSR2'); await new Promise((r) => setTimeout(r, 300)); };
+    const rappels = async (c) => (await c('GET', '/api/boot')).j.notifs.filter((n) => /^Rappel/.test(n.text)).map((n) => [n.text, n.task_id]);
+
+    await tick();
+    assert.deepEqual(await rappels(zo), [['Rappel : 2 tâches sont à faire pour demain : « Renouveler le certificat » et « Changer le toner »', null]]);
+    assert.deepEqual(await rappels(chef), [['Rappel : « Préparer la réunion » est à faire pour demain', prep]]);
+    await tick();
+    assert.equal((await rappels(zo)).length, 1, 'un seul rappel par échéance');
+    // Une nouvelle échéance, un nouveau rappel.
+    await chef('PATCH', `/api/tasks/${cables}`, { due: day(1) });
+    await tick();
+    assert.deepEqual((await rappels(zo))[0], ['Rappel : « Commander des câbles » est à faire pour demain', cables]);
+  } finally {
+    srv2.kill();
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
 });

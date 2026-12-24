@@ -42,6 +42,15 @@ String longDate(String ymd) =>
     DateFormat('d MMMM y', 'fr_FR').format(localDay(ymd));
 String ymd(DateTime d) => DateFormat('yyyy-MM-dd').format(d);
 
+/// « le 5 de chaque mois » ; au-delà du 28, les mois plus courts prennent leur dernier jour.
+String monthdayLabel(int n) =>
+    'le ${n == 1 ? '1er' : n} de chaque mois${n > 28 ? ' (ou le dernier jour)' : ''}';
+
+/// Après la création d'une tâche répétée : quand arrive la première.
+String firstRunText(String next, String today) => next == today
+    ? 'Tâche répétée créée : la première est pour aujourd’hui.'
+    : 'Tâche répétée créée : la première arrivera le ${DateFormat('EEEE d MMMM', 'fr_FR').format(localDay(next))}.';
+
 String when(String iso) {
   final d = DateTime.tryParse(iso)?.toLocal();
   return d == null ? '' : DateFormat("d MMM 'à' HH:mm", 'fr_FR').format(d);
