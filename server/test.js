@@ -1323,3 +1323,72 @@ test('rappel la veille : un message par personne et par échéance, aux heures d
     fs.rmSync(dir2, { recursive: true, force: true });
   }
 });
+
+test('étiquettes : même orthographe, limites et droits', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const fara = await member(chef, 'Fara', 'fara@t.mg'), noro = await member(chef, 'Noro', 'noro@t.mg');
+  const labels = async (c, id) => JSON.parse((await c('GET', `/api/tasks/${id}`)).j.task.labels);
+  // « #ERP » perd son dièse ; « réseau » et « RÉSEAU » reprennent l'orthographe déjà utilisée.
+  const a = (await fara('POST', '/api/tasks', { title: 'Switch du 2e étage', labels: ['Réseau', ' #ERP ', 'réseau'] })).j.id;
+  assert.deepEqual(await labels(fara, a), ['Réseau', 'ERP']);
+  const b = (await noro('POST', '/api/tasks', { title: 'Borne wifi', labels: 'RÉSEAU, Matériel' })).j.id;
+  assert.deepEqual(await labels(noro, b), ['Réseau', 'Matériel']);
+  assert.deepEqual((await chef('GET', '/api/boot')).j.labels.slice(0, 3), ['Réseau', 'ERP', 'Matériel']);
+  // Changer ou retirer, avec l'historique ; seuls ceux qui travaillent sur la tâche le peuvent.
+  assert.equal((await fara('PATCH', `/api/tasks/${a}`, { labels: ['Matériel'] })).s, 200);
+  assert.deepEqual(await labels(fara, a), ['Matériel']);
+  await fara('PATCH', `/api/tasks/${a}`, { labels: [] });
+  const h = (await fara('GET', `/api/tasks/${a}`)).j.history.map((x) => x.text);
+  assert.deepEqual(h.slice(0, 2), ['a retiré les étiquettes', 'a changé les étiquettes : Matériel']);
+  assert.equal((await noro('PATCH', `/api/tasks/${a}`, { labels: ['x'] })).s, 403);
+  assert.match((await fara('PATCH', `/api/tasks/${a}`, { labels: ['a'.repeat(31)] })).j.error, /30 caractères au plus/);
+  assert.match((await fara('PATCH', `/api/tasks/${a}`, { labels: ['1', '2', '3', '4', '5', '6', '7'] })).j.error, /6 étiquettes au plus/);
+});
+
+test('bloquée par : attendre une tâche, sans boucle, et prévenir quand elle est terminée', async () => {
+  const chef = client();
+  assert.equal((await chef('POST', '/api/login', { email: 'chef@t.mg', password: 'motdepasse2' })).s, 200);
+  const fara = client(), noro = client();
+  await fara('POST', '/api/login', { email: 'fara@t.mg', password: 'nouveaumdp1' });
+  await noro('POST', '/api/login', { email: 'noro@t.mg', password: 'nouveaumdp1' });
+  const noroId = (await noro('GET', '/api/boot')).j.me.id;
+  const inst = (await fara('POST', '/api/tasks', { title: 'Installer le switch' })).j.id;
+  const cmd = (await noro('POST', '/api/tasks', { title: 'Commander le switch' })).j.id;
+  const cable = (await noro('POST', '/api/tasks', { title: 'Tirer le câble' })).j.id;
+  const seen = async (c, id) => (await c('GET', '/api/boot')).j.notifs.filter((n) => n.task_id === id).map((n) => n.text);
+
+  // « Installer » attend « Commander » : Noro est prévenue, chaque fiche le montre, le tableau le compte.
+  assert.equal((await fara('POST', `/api/tasks/${inst}/deps`, { blocker_id: cmd })).s, 200);
+  assert.deepEqual(await seen(noro, cmd), ['« Installer le switch » attend que « Commander le switch » soit terminée']);
+  assert.deepEqual((await fara('GET', `/api/tasks/${inst}`)).j.waits_for, [{ id: cmd, title: 'Commander le switch', status: 'todo', assignee_id: noroId }]);
+  assert.deepEqual((await noro('GET', `/api/tasks/${cmd}`)).j.blocks.map((x) => x.id), [inst]);
+  await fara('POST', `/api/tasks/${inst}/deps`, { blocker_id: cable });
+  const waiting = async () => (await fara('GET', '/api/boot')).j.tasks.find((t) => t.id === inst).waiting;
+  assert.equal(await waiting(), 2);
+
+  // Pas de boucle, pas d'attente de soi-même, pas de tâche inconnue ; Noro ne peut pas toucher la tâche de Fara.
+  assert.match((await noro('POST', `/api/tasks/${cmd}/deps`, { blocker_id: inst })).j.error, /« Installer le switch » attend déjà « Commander le switch »/);
+  assert.match((await fara('POST', `/api/tasks/${inst}/deps`, { blocker_id: inst })).j.error, /elle-même/);
+  assert.equal((await fara('POST', `/api/tasks/${inst}/deps`, { blocker_id: 999999 })).s, 400);
+  assert.equal((await noro('POST', `/api/tasks/${inst}/deps`, { blocker_id: cmd })).s, 403);
+
+  // Commencer quand même : rien n'est bloqué, la réponse dit ce qu'elle attend encore.
+  const r = await fara('PATCH', `/api/tasks/${inst}`, { status: 'doing' });
+  assert.deepEqual(r.j.waiting, [{ id: cmd, title: 'Commander le switch' }, { id: cable, title: 'Tirer le câble' }]);
+  // Une des deux est finie : on attend encore l'autre, pas d'alerte. Les deux : Fara peut commencer.
+  await noro('PATCH', `/api/tasks/${cmd}`, { status: 'done' });
+  assert.equal(await waiting(), 1);
+  assert.deepEqual(await seen(fara, inst), []);
+  await noro('PATCH', `/api/tasks/${cable}`, { status: 'done' });
+  assert.deepEqual(await seen(fara, inst), ['« Tirer le câble » est terminée : « Installer le switch » peut commencer']);
+  assert.equal(await waiting(), 0);
+  assert.equal((await fara('GET', `/api/tasks/${inst}`)).j.history[0].text, '« Tirer le câble », qu’elle attendait, est terminée');
+
+  // Ne plus attendre ; supprimer une tâche attendue la retire aussi.
+  await fara('DELETE', `/api/tasks/${inst}/deps/${cmd}`);
+  assert.deepEqual((await fara('GET', `/api/tasks/${inst}`)).j.waits_for.map((x) => x.id), [cable]);
+  assert.equal((await fara('GET', `/api/tasks/${inst}`)).j.history[0].text, 'n’attend plus « Commander le switch »');
+  await noro('DELETE', `/api/tasks/${cable}`);
+  assert.deepEqual((await fara('GET', `/api/tasks/${inst}`)).j.waits_for, []);
+});

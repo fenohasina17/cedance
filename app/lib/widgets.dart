@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'api.dart';
 
 import 'format.dart';
+import 'labels.dart';
 import 'mentions.dart';
 import 'models.dart';
 import 'screens/solutions.dart';
@@ -65,13 +66,15 @@ Future<bool> run(BuildContext context, Future<dynamic> Function(dynamic api) fn,
   if (!context.mounted) return err == null;
   final wip = st.lastResult is Map ? (st.lastResult as Map)['wip'] : null;
   final named = st.lastResult is Map ? (st.lastResult as Map)['mentioned'] : null;
+  final waiting = st.lastResult is Map ? (st.lastResult as Map)['waiting'] : null;
+  final wait = waiting is List && waiting.isNotEmpty ? waitingText(waiting) : null;
   if (named is List && named.isNotEmpty) done = '${done ?? 'Message envoyé.'} ${mentionedText(named)}';
   if (err != null) {
     toast(context, err);
   } else if (wip is Map) {
-    toast(context, wipText(wip, st.me.id));
-  } else if (done != null) {
-    toast(context, done);
+    toast(context, [wipText(wip, st.me.id), if (wait != null) wait].join(' '));
+  } else if (wait != null || done != null) {
+    toast(context, [if (done != null) done, if (wait != null) wait].join(' '));
   }
   return err == null;
 }
@@ -431,7 +434,11 @@ class SlaTag extends StatelessWidget {
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(tone == 'late' ? Icons.timer_off_outlined : Icons.timer_outlined, size: 14, color: fg),
         const SizedBox(width: 4),
-        Text(text, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg)),
+        // Colonne étroite du tableau : le texte se coupe plutôt que de déborder de la carte.
+        Flexible(
+          child: Text(text,
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg)),
+        ),
       ]),
     );
   }
@@ -456,6 +463,8 @@ List<Widget> taskInfo(BuildContext context, Task t,
       Text('${t.stepsDone}/${t.steps} ${plural(t.steps, 'étape')}',
           style: small),
     if (s.kind(t).isNotEmpty) Text(s.kind(t), style: small),
+    for (final l in t.labels) LabelTag(l),
+    if (t.waiting > 0 && !t.isDone) Tag(t.waiting == 1 ? 'Attend une tâche' : 'Attend ${t.waiting} tâches'),
     if (s.boot!.requestTasks.contains(t.id)) const Tag('Guichet'),
     // Née d'une alerte : « Rétabli » quand le service est revenu mais que la tâche reste à terminer.
     if (s.boot!.alertTasks[t.id] case final back?)

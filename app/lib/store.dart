@@ -214,6 +214,7 @@ class AppState extends ChangeNotifier {
   String get filterWho => _prefs.getString('f_who') ?? '';
   String get filterPrio => _prefs.getString('f_prio') ?? '';
   String get filterType => _prefs.getString('f_type') ?? '';
+  String get filterLabel => _prefs.getString('f_label') ?? '';
   void setFilter(String key, String value) {
     _prefs.setString('f_$key', value);
     notifyListeners();
