@@ -137,6 +137,11 @@ CREATE TABLE IF NOT EXISTS oncall_swaps(
   from_day TEXT NOT NULL, to_day TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL,
   creator_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS oncall_swaps_end ON oncall_swaps(to_at);
+-- « Bloquée par… » : la tâche task_id attend que blocker_id soit terminée.
+CREATE TABLE IF NOT EXISTS deps(
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, blocker_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL, PRIMARY KEY(task_id, blocker_id));
+CREATE INDEX IF NOT EXISTS deps_blocker ON deps(blocker_id);
 `);
 // Colonnes ajoutées après coup : on les crée sur une base existante.
 function addColumn(table, col, def) {
@@ -150,6 +155,8 @@ addColumn('tasks', 'solution', "TEXT NOT NULL DEFAULT ''");
 addColumn('tasks', 'reminded', 'TEXT');
 // Tâche répétée chaque mois : le jour du mois (1 à 31) ; vide pour une répétition à la semaine.
 addColumn('routines', 'monthday', 'INTEGER');
+// Étiquettes d'une tâche (Réseau, ERP…), en JSON : ["Réseau","ERP"].
+addColumn('tasks', 'labels', "TEXT NOT NULL DEFAULT '[]'");
 // Astreinte : par défaut, une panne réveille la personne de garde ; un échec de sauvegarde par e-mail attend le matin.
 if (!db.prepare('PRAGMA table_info(alert_sources)').all().some((c) => c.name === 'oncall')) {
   addColumn('alert_sources', 'oncall', 'INTEGER NOT NULL DEFAULT 1');
@@ -434,13 +441,15 @@ on('GET', '/api/boot', ({ user }) => {
     projects: all(`SELECT p.*, COUNT(t.id) total, COALESCE(SUM(t.status='done'),0) done, COALESCE(ROUND(AVG(t.progress)),0) progress
       FROM projects p LEFT JOIN tasks t ON t.project_id=p.id GROUP BY p.id ORDER BY p.archived, p.due IS NULL, p.due, p.name`),
     routines: all('SELECT * FROM routines WHERE active=1 ORDER BY title'),
+    labels: knownLabels().map((x) => x.label),
     templates: all('SELECT * FROM templates ORDER BY title COLLATE NOCASE').map(tplView),
     tasks: all(`SELECT t.*, (SELECT COUNT(*) FROM comments c WHERE c.task_id=t.id) comments,
         (SELECT COUNT(*) FROM files f WHERE f.task_id=t.id) files,
         (SELECT COUNT(*) FROM help h WHERE h.task_id=t.id AND h.status IN('open','accepted')) help,
         (SELECT COUNT(*) FROM steps s WHERE s.task_id=t.id) steps,
         (SELECT COALESCE(SUM(s.done),0) FROM steps s WHERE s.task_id=t.id) steps_done,
-        (SELECT COALESCE(SUM(x.seconds),0) FROM times x WHERE x.task_id=t.id AND x.ended_at IS NOT NULL) spent
+        (SELECT COALESCE(SUM(x.seconds),0) FROM times x WHERE x.task_id=t.id AND x.ended_at IS NOT NULL) spent,
+        (SELECT COUNT(*) FROM deps d JOIN tasks b ON b.id=d.blocker_id WHERE d.task_id=t.id AND b.status<>'done') waiting
       FROM tasks t WHERE t.status<>'done' OR t.done_at>? ORDER BY t.priority DESC, t.due IS NULL, t.due, t.id`, since),
     help: all("SELECT h.* FROM help h WHERE h.status IN('open','accepted') ORDER BY h.id DESC"),
     notifs: all('SELECT * FROM notifs WHERE user_id=? ORDER BY id DESC LIMIT 40', user.id),
@@ -466,6 +475,10 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
     help: all('SELECT * FROM help WHERE task_id=? ORDER BY id DESC', t.id),
     history: all('SELECT * FROM history WHERE task_id=? ORDER BY id DESC LIMIT 200', t.id),
     steps: all('SELECT * FROM steps WHERE task_id=? ORDER BY position, id', t.id),
+    waits_for: all(`SELECT b.id, b.title, b.status, b.assignee_id FROM deps d JOIN tasks b ON b.id=d.blocker_id
+      WHERE d.task_id=? ORDER BY b.status='done', d.created_at`, t.id),
+    blocks: all(`SELECT w.id, w.title, w.status, w.assignee_id FROM deps d JOIN tasks w ON w.id=d.task_id
+      WHERE d.blocker_id=? ORDER BY w.status='done', d.created_at`, t.id),
     times: all('SELECT * FROM times WHERE task_id=? ORDER BY id DESC LIMIT 100', t.id),
     spent: get('SELECT COALESCE(SUM(seconds),0) n FROM times WHERE task_id=? AND ended_at IS NOT NULL', t.id).n,
     request: (() => { const r = get('SELECT * FROM requests WHERE task_id=?', t.id); return r ? teamView(r, queues(), []) : null; })(),
@@ -476,6 +489,49 @@ on('GET', '/api/tasks/(\\d+)', ({ user, p }) => {
       JOIN alert_sources s ON s.id=a.source_id WHERE a.task_id=? ORDER BY a.id DESC LIMIT 1`, t.id) || null,
   };
 });
+
+// ---------- Étiquettes et « bloquée par… » ----------
+// Une étiquette regroupe des tâches (Réseau, ERP, Matériel…) : on filtre le tableau dessus. On reprend
+// l'orthographe déjà utilisée (« réseau » devient « Réseau ») pour ne pas avoir deux étiquettes pour un même sujet.
+const MAX_LABELS = 6;
+const knownLabels = () => all(`SELECT MIN(j.value) label, COUNT(*) n FROM tasks t, json_each(t.labels) j
+  GROUP BY lower(j.value) ORDER BY n DESC, label`);
+const labelsOf = (t) => { try { return JSON.parse(t.labels || '[]'); } catch { return []; } };
+function labelList(v) {
+  const raw = Array.isArray(v) ? v : String(v ?? '').split(',');
+  const known = new Map(knownLabels().map((x) => [fold(x.label), x.label]));
+  const out = new Map();
+  for (const x of raw) {
+    const l = String(x ?? '').replace(/\s+/g, ' ').trim().replace(/^#+\s*/, '');
+    if (!l) continue;
+    if (l.length > 30) throw new Err(400, `Étiquette « ${l.slice(0, 30)}… » : 30 caractères au plus.`);
+    if (!out.has(fold(l))) out.set(fold(l), known.get(fold(l)) ?? l);
+  }
+  if (out.size > MAX_LABELS) throw new Err(400, `${MAX_LABELS} étiquettes au plus par tâche.`);
+  return JSON.stringify([...out.values()]);
+}
+// Les tâches que t attend encore (pas terminées).
+const openBlockers = (id) => all(`SELECT b.id, b.title FROM deps d JOIN tasks b ON b.id=d.blocker_id
+  WHERE d.task_id=? AND b.status<>'done' ORDER BY d.created_at`, id);
+// t vient d'être terminée : chaque tâche qui l'attendait et n'attend plus rien peut commencer.
+function freed(t, user) {
+  for (const w of all(`SELECT w.* FROM deps d JOIN tasks w ON w.id=d.task_id WHERE d.blocker_id=? AND w.status<>'done'`, t.id)) {
+    log(w.id, user, `« ${t.title} », qu’elle attendait, est terminée`);
+    if (!openBlockers(w.id).length) notify([w.assignee_id], user, w.id, `« ${t.title} » est terminée : « ${w.title} » peut commencer`);
+  }
+}
+// b attend-elle déjà t, directement ou par d'autres tâches ? Alors t ne peut pas attendre b.
+function reaches(from, to) {
+  const seen = new Set(), stack = [from];
+  while (stack.length) {
+    const id = stack.pop();
+    if (id === to) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const d of all('SELECT blocker_id FROM deps WHERE task_id=?', id)) stack.push(d.blocker_id);
+  }
+  return false;
+}
 
 // ---------- Limite de tâches en cours ----------
 // Après un changement : si la tâche vient de passer « En cours » (ou de changer de main) et que la personne
@@ -504,6 +560,7 @@ function syncSteps(t, user) {
     notify([t.creator_id, t.assignee_id], user, t.id, `${user.name} a marqué « ${t.title} » comme terminée`);
     requestDone(t.id, user);
   }
+  if (status !== t.status && status === 'done') freed(t, user);
 }
 const step = (id) => get('SELECT * FROM steps WHERE id=?', Number(id)) || (() => { throw new Err(404, 'Cette étape n’existe plus.'); })();
 const canWork = (user, t) => { if (!works(user, t)) deny('Seuls la personne assignée, ses aides et le responsable peuvent modifier cette tâche.'); };
@@ -1046,8 +1103,9 @@ on('POST', '/api/tasks', ({ user, body }) => tx(() => {
     return { ok: true, next: today(nextRun({ days, monthday })) };
   }
   const gear = assetRef(body.asset_id);
-  const id = Number(run(`INSERT INTO tasks(title,description,project_id,assignee_id,creator_id,priority,minutes,due,asset_id,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?)`, title, desc, project(body.project_id), a.id, user.id, prio, min, date(body.due), gear?.id ?? null, now(), now()).lastInsertRowid);
+  const labels = labelList(body.labels);
+  const id = Number(run(`INSERT INTO tasks(title,description,project_id,assignee_id,creator_id,priority,minutes,due,asset_id,labels,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, title, desc, project(body.project_id), a.id, user.id, prio, min, date(body.due), gear?.id ?? null, labels, now(), now()).lastInsertRowid);
   steps.forEach((x, i) => run('INSERT INTO steps(task_id,title,position,created_at) VALUES(?,?,?,?)', id, x, i + 1, now()));
   const model = body.template_id ? get('SELECT title FROM templates WHERE id=?', Number(body.template_id))?.title : null;
   log(id, user, model ? `a créé la tâche à partir du modèle « ${model} »` : 'a créé la tâche');
@@ -1072,6 +1130,7 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
     if ('assignee_id' in body && Number(body.assignee_id) !== t.assignee_id) n.assignee_id = assigneeFor(user, body.assignee_id).id;
   }
   if ('asset_id' in body) n.asset_id = assetRef(body.asset_id)?.id ?? null;
+  if ('labels' in body) n.labels = labelList(body.labels);
   if ('solution' in body) n.solution = text(body.solution, 'Solution', 2000);
   if ('progress' in body) {
     n.progress = int(body.progress, 'Avancement', 0, 100);
@@ -1097,14 +1156,40 @@ on('PATCH', '/api/tasks/(\\d+)', ({ user, p, body }) => tx(() => {
   if (n.project_id !== t.project_id) log(t.id, user, 'a changé le projet');
   if (n.asset_id !== t.asset_id) log(t.id, user, n.asset_id ? `a rattaché le matériel ${asset(n.asset_id).tag}` : 'a retiré le matériel');
   if (n.solution !== t.solution) log(t.id, user, !n.solution ? 'a retiré la solution' : t.solution ? 'a modifié la solution' : 'a noté la solution');
-  run(`UPDATE tasks SET title=?,description=?,project_id=?,assignee_id=?,priority=?,status=?,progress=?,minutes=?,due=?,asset_id=?,solution=?,updated_at=?,done_at=? WHERE id=?`,
-    n.title, n.description, n.project_id, n.assignee_id, n.priority, n.status, n.progress, n.minutes, n.due, n.asset_id, n.solution, now(), n.done_at, t.id);
+  if (n.labels !== t.labels) log(t.id, user, labelsOf(n).length ? `a changé les étiquettes : ${labelsOf(n).join(', ')}` : 'a retiré les étiquettes');
+  run(`UPDATE tasks SET title=?,description=?,project_id=?,assignee_id=?,priority=?,status=?,progress=?,minutes=?,due=?,asset_id=?,solution=?,labels=?,updated_at=?,done_at=? WHERE id=?`,
+    n.title, n.description, n.project_id, n.assignee_id, n.priority, n.status, n.progress, n.minutes, n.due, n.asset_id, n.solution, n.labels, now(), n.done_at, t.id);
   if (n.assignee_id !== t.assignee_id) notify([n.assignee_id], user, t.id, `${user.name} vous a assigné : ${n.title}`, n.description);
   if (n.status !== t.status && (n.status === 'done' || n.status === 'blocked') && !t.routine_id) {
     notify([t.creator_id, n.assignee_id], user, t.id, `${user.name} a marqué « ${n.title} » comme ${STATUS[n.status].toLowerCase()}`);
   }
-  if (n.status !== t.status && n.status === 'done') requestDone(t.id, user);
-  return { ok: true, task: t.id, wip: overLimit(t) };
+  if (n.status !== t.status && n.status === 'done') { requestDone(t.id, user); freed(t, user); }
+  // Commencer une tâche qui attend encore une autre : rien n'est bloqué, la réponse prévient.
+  const waiting = n.status === 'doing' && t.status !== 'doing' ? openBlockers(t.id) : [];
+  return { ok: true, task: t.id, wip: overLimit(t), ...(waiting.length ? { waiting } : {}) };
+}));
+
+on('POST', '/api/tasks/(\\d+)/deps', ({ user, p, body }) => tx(() => {
+  const t = task(p[0]);
+  if (!works(user, t)) deny('Seuls la personne assignée, ses aides et le responsable peuvent modifier cette tâche.');
+  const b = get('SELECT * FROM tasks WHERE id=?', Number(body.blocker_id));
+  if (!b) throw new Err(400, 'Cette tâche est introuvable.');
+  if (b.id === t.id) throw new Err(400, 'Une tâche ne peut pas s’attendre elle-même.');
+  if (reaches(b.id, t.id)) throw new Err(400, `Impossible : « ${b.title} » attend déjà « ${t.title} ».`);
+  if (run('INSERT OR IGNORE INTO deps(task_id,blocker_id,created_at) VALUES(?,?,?)', t.id, b.id, now()).changes) {
+    log(t.id, user, `attend maintenant « ${b.title} »`);
+    log(b.id, user, `« ${t.title} » attend cette tâche`);
+    if (b.status !== 'done') notify([b.assignee_id], user, b.id, `« ${t.title} » attend que « ${b.title} » soit terminée`);
+  }
+  return { ok: true };
+}));
+
+on('DELETE', '/api/tasks/(\\d+)/deps/(\\d+)', ({ user, p }) => tx(() => {
+  const t = task(p[0]);
+  if (!works(user, t)) deny('Seuls la personne assignée, ses aides et le responsable peuvent modifier cette tâche.');
+  const b = get('SELECT title FROM tasks WHERE id=?', Number(p[1]));
+  if (run('DELETE FROM deps WHERE task_id=? AND blocker_id=?', t.id, Number(p[1])).changes && b) log(t.id, user, `n’attend plus « ${b.title} »`);
+  return { ok: true };
 }));
 
 on('DELETE', '/api/tasks/(\\d+)', ({ user, p }) => {

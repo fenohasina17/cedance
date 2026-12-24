@@ -1,5 +1,7 @@
 // Données renvoyées par l'API. SQLite renvoie les booléens sous forme d'entiers.
 
+import 'dart:convert';
+
 bool _b(dynamic v) => v == true || v == 1;
 int _i(dynamic v) =>
     v is int ? v : (v is num ? v.round() : int.tryParse('$v') ?? 0);
@@ -7,6 +9,18 @@ int? _in(dynamic v) => v == null ? null : _i(v);
 String _s(dynamic v) => v == null ? '' : '$v';
 String? _sn(dynamic v) => v == null || v == '' ? null : '$v';
 double? _dn(dynamic v) => v is num ? v.toDouble() : null;
+
+/// Étiquettes : une liste, ou le texte JSON gardé tel quel par la base (["Réseau","ERP"]).
+List<String> _labels(dynamic v) {
+  if (v is String) {
+    try {
+      v = jsonDecode(v);
+    } on FormatException {
+      return const [];
+    }
+  }
+  return v is List ? [for (final x in v) '$x'] : const [];
+}
 
 class User {
   User.fromJson(Map<String, dynamic> j)
@@ -114,7 +128,9 @@ class Task {
         help = _i(j['help']),
         steps = _i(j['steps']),
         stepsDone = _i(j['steps_done']),
-        spentSeconds = _i(j['spent']);
+        spentSeconds = _i(j['spent']),
+        labels = _labels(j['labels']),
+        waiting = _i(j['waiting']);
   final int id,
       assigneeId,
       creatorId,
@@ -128,6 +144,12 @@ class Task {
       stepsDone,
       spentSeconds;
   final int? projectId, routineId;
+
+  /// Étiquettes (Réseau, ERP…), pour regrouper et filtrer.
+  final List<String> labels;
+
+  /// Tâches attendues pas encore terminées (« bloquée par… »).
+  final int waiting;
 
   /// Matériel du parc concerné par la tâche.
   final int? assetId;
@@ -216,6 +238,7 @@ class Boot {
         users = _list(j['users'], User.fromJson),
         projects = _list(j['projects'], Project.fromJson),
         routines = _list(j['routines'], Routine.fromJson),
+        labels = _labels(j['labels']),
         templates = _list(j['templates'], Template.fromJson),
         tasks = _list(j['tasks'], Task.fromJson),
         help = _list(j['help'], HelpRequest.fromJson),
@@ -241,6 +264,9 @@ class Boot {
   final List<User> users;
   final List<Project> projects;
   final List<Routine> routines;
+
+  /// Étiquettes déjà utilisées, les plus courantes d'abord.
+  final List<String> labels;
 
   /// Modèles de procédures : une tâche type et ses étapes.
   final List<Template> templates;
@@ -444,6 +470,8 @@ class TaskDetail {
         help = _list(j['help'], HelpRequest.fromJson),
         history = _list(j['history'], HistoryEntry.fromJson),
         steps = _list(j['steps'], TaskStep.fromJson),
+        waitsFor = _list(j['waits_for'], DepTask.fromJson),
+        blocks = _list(j['blocks'], DepTask.fromJson),
         times = _list(j['times'], TimeEntry.fromJson),
         request = j['request'] is Map
             ? Demande.fromJson(Map<String, dynamic>.from(j['request'] as Map))
@@ -466,6 +494,9 @@ class TaskDetail {
   final Demande? request;
   final Asset? asset;
   final List<TaskStep> steps;
+
+  /// Les tâches que celle-ci attend, et celles qui l'attendent.
+  final List<DepTask> waitsFor, blocks;
   final List<TimeEntry> times;
   final int spentSeconds;
   final bool canOwn, canWork, canHelp;
@@ -852,4 +883,16 @@ class Point {
   final String date, since;
   final int triage;
   final List<PointMember> members;
+}
+
+/// Une tâche attendue, ou qui attend (« bloquée par… »).
+class DepTask {
+  DepTask.fromJson(Map<String, dynamic> j)
+      : id = _i(j['id']),
+        title = _s(j['title']),
+        status = _s(j['status']),
+        assigneeId = _i(j['assignee_id']);
+  final int id, assigneeId;
+  final String title, status;
+  bool get isDone => status == 'done';
 }
