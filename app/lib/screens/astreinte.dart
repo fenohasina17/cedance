@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../models.dart';
+import '../theme.dart';
 import '../widgets.dart';
 
 const dayNames = [
@@ -180,7 +181,7 @@ class _NowCard extends StatelessWidget {
     final me = c.userId == st.me.id;
     return Card(
       margin: EdgeInsets.zero,
-      color: a.officeNow ? null : cs.primaryContainer.withValues(alpha: .55),
+      color: a.officeNow ? null : cs.accentSoft,
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Row(children: [
@@ -293,7 +294,7 @@ class OnCallBanner extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Card(
       margin: EdgeInsets.zero,
-      color: cs.primaryContainer.withValues(alpha: .55),
+      color: cs.accentSoft,
       child: ListTile(
         leading: Icon(Icons.nightlight_outlined, color: cs.primary),
         title: Text(

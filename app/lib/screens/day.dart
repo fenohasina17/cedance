@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../format.dart';
 import '../models.dart';
 import '../quick_add.dart';
+import '../store.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'astreinte.dart';
@@ -23,15 +24,9 @@ class _DayViewState extends State<DayView> {
     final s = Store.of(context);
     final b = s.boot!;
     final now = DateTime.now();
-    final mine = b.tasks.where((t) => t.assigneeId == s.me.id).toList();
-    final doneToday = mine.where((t) {
-      final d = t.doneAt == null ? null : DateTime.tryParse(t.doneAt!)?.toLocal();
-      return t.isDone && d != null && d.year == now.year && d.month == now.month && d.day == now.day;
-    }).toList();
-    final open = mine.where((t) => !t.isDone).toList();
+    final (:today, :next, :doneToday) = myDay(s, now);
+    final open = [...today, ...next];
     bool late(Task t) => t.due != null && dayDiff(t.due!, b.today) < 0;
-    final today = open.where((t) => (t.due != null && dayDiff(t.due!, b.today) <= 0) || t.status != 'todo').toList();
-    final next = open.where((t) => !today.contains(t)).toList();
     final asks = b.help.where((h) => h.toId == s.me.id && h.isLive).toList();
     final load = today.fold<int>(0, (n, t) => n + t.left);
     final lateCount = open.where(late).length;
@@ -117,6 +112,20 @@ class _DayViewState extends State<DayView> {
   }
 }
 
+/// Mes tâches : celles du jour (en retard, prévues aujourd'hui ou déjà commencées), les suivantes,
+/// et celles terminées aujourd'hui. Ma journée et l'accueil comptent de la même façon.
+({List<Task> today, List<Task> next, List<Task> doneToday}) myDay(AppState s, DateTime now) {
+  final b = s.boot!;
+  final mine = b.tasks.where((t) => t.assigneeId == s.me.id).toList();
+  final doneToday = mine.where((t) {
+    final d = t.doneAt == null ? null : DateTime.tryParse(t.doneAt!)?.toLocal();
+    return t.isDone && d != null && d.year == now.year && d.month == now.month && d.day == now.day;
+  }).toList();
+  final open = mine.where((t) => !t.isDone).toList();
+  final today = open.where((t) => (t.due != null && dayDiff(t.due!, b.today) <= 0) || t.status != 'todo').toList();
+  return (today: today, next: open.where((t) => !today.contains(t)).toList(), doneToday: doneToday);
+}
+
 String _capitalize(String s) => s.isEmpty ? s : '${s[0].toUpperCase()}${s.substring(1)}';
 
 /// Anneau de charge : temps restant estimé sur une journée de 8 h.
@@ -167,7 +176,7 @@ class _AskCard extends StatelessWidget {
       child: Card(
         color: cs.hotBg,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: Flat.r,
           onTap: () => openTask(context, h.taskId),
           child: Padding(
             padding: const EdgeInsets.all(14),

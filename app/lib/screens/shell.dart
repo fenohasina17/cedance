@@ -5,6 +5,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'account.dart';
 import 'board.dart';
+import 'dashboard.dart';
 import 'day.dart';
 import 'forms.dart';
 import 'guichet.dart';
@@ -15,12 +16,17 @@ import 'team.dart';
 class Shell extends StatelessWidget {
   const Shell({super.key});
 
-  /// Onglet affiché ; les autres écrans le changent (« Voir les tâches »).
-  static final tab = ValueNotifier<int>(0);
+  // Les onglets, dans l'ordre de la barre latérale.
+  static const home = 0, day = 1, board = 2, guichet = 3, team = 4, projects = 5, parc = 6, account = 7;
 
+  /// Onglet affiché ; les autres écrans le changent (« Voir les tâches »).
+  static final tab = ValueNotifier<int>(home);
+
+  /// Ouvre le tableau, filtré sur un membre ou un projet, depuis n'importe quel écran.
   static void showBoard({String? who, String? type}) {
-    tab.value = 1;
     _pending = (who, type);
+    navigatorKey.currentState?.popUntil((r) => r.isFirst);
+    tab.value = board;
   }
 
   static (String?, String?)? _pending;
@@ -30,15 +36,38 @@ class Shell extends StatelessWidget {
     return p;
   }
 
-  // Sur téléphone, la barre du bas a cinq onglets ; le parc s'ouvre depuis Équipe
-  // et « Mon compte » depuis l'avatar.
+  /// Ouvre un onglet ; sur téléphone, ceux qui ne sont pas dans la barre du bas s'ouvrent en page entière.
+  static void open(BuildContext context, int view) {
+    if (MediaQuery.sizeOf(context).width >= 840 || view < _phoneTabs) {
+      tab.value = view;
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => Scaffold(appBar: AppBar(title: Text(_views[view].$1)), body: _page(view)),
+    ));
+  }
+
+  static Widget _page(int view) => switch (view) {
+        home => const DashboardView(),
+        day => const DayView(),
+        board => const BoardView(),
+        guichet => const GuichetView(),
+        team => const TeamView(),
+        projects => const ProjectsView(),
+        parc => const ParcView(),
+        _ => const AccountView(),
+      };
+
+  // Sur téléphone, la barre du bas a cinq onglets ; les projets et le parc s'ouvrent
+  // depuis l'accueil ou Équipe, et « Mon compte » depuis l'avatar.
   static const _phoneTabs = 5;
   static const _views = [
+    ('Accueil', 'Accueil', Icons.space_dashboard_outlined, Icons.space_dashboard),
     ('Ma journée', 'Journée', Icons.today_outlined, Icons.today),
     ('Tableau', 'Tableau', Icons.view_kanban_outlined, Icons.view_kanban),
     ('Guichet', 'Guichet', Icons.support_agent_outlined, Icons.support_agent),
-    ('Projets et routines', 'Projets', Icons.folder_outlined, Icons.folder),
     ('Équipe', 'Équipe', Icons.groups_outlined, Icons.groups),
+    ('Projets et routines', 'Projets', Icons.folder_outlined, Icons.folder),
     ('Parc informatique', 'Parc', Icons.devices_outlined, Icons.devices),
     ('Mon compte', 'Compte', Icons.person_outline, Icons.person),
   ];
@@ -55,25 +84,24 @@ class Shell extends StatelessWidget {
       builder: (context, sel, _) {
         final wide = MediaQuery.sizeOf(context).width >= 840;
         // Sur téléphone, « Mon compte » s'ouvre depuis l'avatar en haut : cinq onglets au plus.
-        final i = !wide && sel >= _phoneTabs ? 0 : sel;
-        final page = switch (i) {
-          0 => const DayView(),
-          1 => const BoardView(),
-          2 => const GuichetView(),
-          3 => const ProjectsView(),
-          4 => const TeamView(),
-          5 => const ParcView(),
-          _ => const AccountView(),
-        };
+        final i = !wide && sel >= _phoneTabs ? home : sel;
+        final page = _page(i);
+        // L'accueil est immersif : la barre du haut prend la couleur du bandeau.
+        final immersive = i == home;
+        final cs = Theme.of(context).colorScheme;
         Widget icon(int k, bool on) {
           final ic = Icon(on ? _views[k].$4 : _views[k].$3);
-          final n = k == 0 ? asks : (k == 2 ? triage : 0);
+          final n = k == day ? asks : (k == guichet ? triage : 0);
           return n > 0 ? Badge(label: Text('$n'), child: ic) : ic;
         }
 
         final appBar = AppBar(
-          title: Text(_views[i].$1,
-              style: const TextStyle(fontWeight: FontWeight.w700)),
+          backgroundColor: immersive ? cs.side : null,
+          foregroundColor: immersive ? Colors.white : null,
+          titleTextStyle: immersive
+              ? Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white, fontWeight: FontWeight.w800)
+              : null,
+          title: Text(_views[i].$1),
           actions: [
             IconButton(
               tooltip:
@@ -96,15 +124,12 @@ class Shell extends StatelessWidget {
                   )),
                   icon: CircleAvatar(
                     radius: 15,
-                    backgroundColor:
-                        Theme.of(context).colorScheme.primaryContainer,
+                    backgroundColor: immersive ? Colors.white : Flat.person(s.me.id),
                     child: Text(s.me.initials,
                         style: TextStyle(
                             fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onPrimaryContainer)),
+                            fontWeight: FontWeight.w700,
+                            color: immersive ? Brand.side : Colors.white)),
                   ),
                 ),
               ),
@@ -112,6 +137,9 @@ class Shell extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(right: 16, left: 8),
                 child: FilledButton.icon(
+                    style: immersive
+                        ? FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Brand.side)
+                        : null,
                     onPressed: () => newTask(context),
                     icon: const Icon(Icons.add),
                     label: const Text('Nouvelle tâche')),
@@ -175,7 +203,7 @@ class Shell extends StatelessWidget {
         return Scaffold(
           appBar: appBar,
           body: body,
-          floatingActionButton: i == 2
+          floatingActionButton: i == guichet
               ? null
               : FloatingActionButton(
                   tooltip: 'Nouvelle tâche',

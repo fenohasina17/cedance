@@ -52,7 +52,7 @@ class AssetBadge extends StatelessWidget {
     final (fg, bg) = switch (tone) {
       'late' => (cs.hot, cs.hotBg),
       'soon' => (cs.warn, cs.warnBg),
-      'open' => (cs.primary, cs.primaryContainer.withValues(alpha: .5)),
+      'open' => (cs.primary, cs.accentSoft),
       _ => (cs.onSurfaceVariant, cs.surfaceContainerHighest),
     };
     return Container(

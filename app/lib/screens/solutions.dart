@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../models.dart';
+import '../theme.dart';
 import '../widgets.dart';
 
 /// Base de connaissances : les solutions notées en terminant les tâches.
@@ -212,9 +213,8 @@ class SimilarSolutions extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(top: 12),
       decoration: BoxDecoration(
-        color: cs.primaryContainer.withValues(alpha: .35),
-        border: Border.all(color: cs.primary.withValues(alpha: .3)),
-        borderRadius: BorderRadius.circular(8),
+        color: cs.accentSoft,
+        borderRadius: Flat.rSmall,
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

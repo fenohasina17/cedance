@@ -215,9 +215,10 @@ class AppState extends ChangeNotifier {
   String get filterPrio => _prefs.getString('f_prio') ?? '';
   String get filterType => _prefs.getString('f_type') ?? '';
   String get filterLabel => _prefs.getString('f_label') ?? '';
-  void setFilter(String key, String value) {
+  /// Sans [notify], seulement l'enregistrer : le tableau le fait en s'ouvrant, avant d'être construit.
+  void setFilter(String key, String value, {bool notify = true}) {
     _prefs.setString('f_$key', value);
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   @override

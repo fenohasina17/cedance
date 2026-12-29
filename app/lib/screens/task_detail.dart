@@ -110,9 +110,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         margin: const EdgeInsets.only(top: 12),
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         decoration: BoxDecoration(
-            color: cs.primaryContainer.withValues(alpha: .35),
-            border: Border.all(color: cs.primary.withValues(alpha: .3)),
-            borderRadius: BorderRadius.circular(8)),
+            color: cs.accentSoft,
+            borderRadius: Flat.rSmall),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(children: [
             Icon(Icons.lightbulb_outline, size: 20, color: cs.primary),
@@ -249,7 +248,7 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     Widget metric(String label, Widget value) => Expanded(
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .6), borderRadius: BorderRadius.circular(8)),
+            decoration: BoxDecoration(color: cs.tile, borderRadius: Flat.rSmall),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(label, style: small),
               const SizedBox(height: 2),
@@ -577,8 +576,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
               child: Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: c.userId == s.me.id ? cs.primaryContainer.withValues(alpha: .5) : cs.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(10),
+                  color: c.userId == s.me.id ? cs.accentSoft : cs.tile,
+                  borderRadius: Flat.r,
                 ),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('${s.user(c.userId).name} · ${when(c.createdAt)}', style: small),
@@ -723,7 +722,7 @@ class _SolutionCard extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: EdgeInsets.fromLTRB(14, 10, onEdit == null ? 14 : 4, 12),
-      decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .6), borderRadius: BorderRadius.circular(8)),
+      decoration: BoxDecoration(color: cs.tile, borderRadius: Flat.rSmall),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.lightbulb, size: 20, color: cs.primary)),
         const SizedBox(width: 10),
