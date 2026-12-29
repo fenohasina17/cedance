@@ -73,10 +73,11 @@ class _BoardViewState extends State<BoardView> {
     final p = Shell.takePendingFilter();
     if (p != null) {
       final s = Store.read(context);
-      s.setFilter('who', p.$1 ?? '');
-      s.setFilter('type', p.$2 ?? '');
-      s.setFilter('prio', '');
-      s.setFilter('label', '');
+      // Pendant la construction : on enregistre les filtres sans prévenir les autres écrans.
+      s.setFilter('who', p.$1 ?? '', notify: false);
+      s.setFilter('type', p.$2 ?? '', notify: false);
+      s.setFilter('prio', '', notify: false);
+      s.setFilter('label', '', notify: false);
     }
   }
 
@@ -349,6 +350,16 @@ class _Column extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
             child: Row(children: [
+              // Pastille de couleur du statut : on reconnaît la colonne d'un coup d'œil.
+              Container(
+                width: 10,
+                height: 10,
+                margin: const EdgeInsets.only(right: 8),
+                decoration: BoxDecoration(
+                  color: switch (status) { 'doing' => cs.primary, 'blocked' => cs.hot, 'done' => cs.ok, _ => cs.onSurfaceVariant },
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
               Text(statusLabels[status]!, style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(width: 8),
               Text('${tasks.length}', style: TextStyle(color: cs.onSurfaceVariant)),
@@ -362,7 +373,7 @@ class _Column extends StatelessWidget {
                   child: s.canWork(t)
                       ? LongPressDraggable<Task>(
                           data: t,
-                          feedback: SizedBox(width: 260, child: Material(elevation: 6, borderRadius: BorderRadius.circular(10), child: _Card(t))),
+                          feedback: SizedBox(width: 260, child: Material(shape: RoundedRectangleBorder(borderRadius: Flat.r, side: BorderSide(color: cs.primary, width: 2)), clipBehavior: Clip.antiAlias, child: _Card(t))),
                           childWhenDragging: Opacity(opacity: .4, child: _Card(t)),
                           child: _Card(t),
                         )

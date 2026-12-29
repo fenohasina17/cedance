@@ -139,7 +139,7 @@ class _Triage extends StatelessWidget {
                 style: const TextStyle(fontWeight: FontWeight.w600))),
         TextButton(
           onPressed: () {
-            Shell.tab.value = 2;
+            Shell.tab.value = Shell.guichet;
             Navigator.of(context).popUntil((r) => r.isFirst);
           },
           child: const Text('Ouvrir le guichet'),

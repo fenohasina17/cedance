@@ -42,69 +42,68 @@ class TeamView extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 900),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Card(
-                child: ListTile(
+              CardList(children: [
+                ListTile(
                   leading: const Icon(Icons.groups_outlined),
                   title: const Text('Point du matin', style: TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: const Text('Hier, aujourd’hui, ce qui bloque : le résumé à lire ensemble en 10 minutes'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PointScreen())),
                 ),
-              ),
-              Card(
-                child: ListTile(
+                ListTile(
                   leading: const Icon(Icons.insights_outlined),
                   title: const Text('Rapport de la semaine', style: TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: const Text('Tâches terminées, temps passé, KPI Run / Build, export Excel'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ReportScreen())),
                 ),
-              ),
-              Card(
-                child: ListTile(
+                ListTile(
                   leading: const Icon(Icons.lightbulb_outline),
                   title: const Text('Base de connaissances', style: TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: const Text('Comment l’équipe a déjà réglé chaque panne : licences, imprimantes, réseau…'),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SolutionsScreen())),
                 ),
-              ),
-              Card(
-                child: ListTile(
+                ListTile(
                   leading: const Icon(Icons.nightlight_outlined),
                   title: const Text('Astreinte', style: TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: Text(onCallSummary(context)),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AstreinteScreen())),
                 ),
-              ),
-              if (s.isAdmin)
-                Card(
-                  child: ListTile(
+                if (s.isAdmin)
+                  ListTile(
                     leading: const Icon(Icons.monitor_heart_outlined),
                     title: const Text('Supervision', style: TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: const Text('Uptime Kuma, Zabbix, Grafana, e-mails de sauvegarde : une panne crée sa tâche'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SupervisionScreen())),
                   ),
-                ),
-              // Sur grand écran, le parc a son onglet ; sur téléphone, il s'ouvre d'ici.
-              if (MediaQuery.sizeOf(context).width < 840)
-                Card(
-                  child: ListTile(
+                // Sur grand écran, les projets et le parc ont leur onglet ; sur téléphone, ils s'ouvrent d'ici.
+                if (MediaQuery.sizeOf(context).width < 840)
+                  ListTile(
+                    leading: const Icon(Icons.folder_outlined),
+                    title: const Text('Projets et routines', style: TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: const Text('Avancement des projets, tâches répétées, modèles de procédures'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Shell.open(context, Shell.projects),
+                  ),
+                if (MediaQuery.sizeOf(context).width < 840)
+                  ListTile(
                     leading: const Icon(Icons.devices_outlined),
                     title: const Text('Parc informatique', style: TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: const Text('Postes, imprimantes, caisses, garanties, historique des pannes'),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                        builder: (_) => Scaffold(appBar: AppBar(title: const Text('Parc informatique')), body: const ParcView()))),
+                    onTap: () => Navigator.of(context)
+                        .push(MaterialPageRoute(builder: (_) => Scaffold(appBar: AppBar(title: const Text('Parc informatique')), body: const ParcView()))),
                   ),
-                ),
+              ]),
               const SizedBox(height: 24),
               Section(
                 'Charge restante par membre',
                 trailing: s.isAdmin
-                    ? OutlinedButton.icon(onPressed: () => userForm(context, null), icon: const Icon(Icons.person_add_alt), label: const Text('Ajouter un membre'))
+                    ? OutlinedButton.icon(
+                        onPressed: () => userForm(context, null), icon: const Icon(Icons.person_add_alt), label: const Text('Ajouter un membre'))
                     : null,
                 child: CardList(children: [
                   for (final r in rows)

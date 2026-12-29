@@ -150,7 +150,8 @@ void openTask(BuildContext context, int id) {
     pageBuilder: (c, _, __) => Align(
       alignment: Alignment.centerRight,
       child: Material(
-        elevation: 8,
+        // À plat : un trait à gauche plutôt qu'une ombre.
+        shape: Border(left: BorderSide(color: Theme.of(c).colorScheme.outlineVariant)),
         // Messagerie propre au panneau : sinon chaque message s'affiche aussi sur la page derrière.
         child: SizedBox(
             width: 620,
@@ -277,26 +278,26 @@ class TimerBanner extends StatelessWidget {
     final t = s.task(id);
     final cs = Theme.of(context).colorScheme;
     return Material(
-      color: cs.primaryContainer,
+      color: cs.primary,
       child: InkWell(
         onTap: () => openTask(context, id),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
           child: Row(children: [
-            Icon(Icons.timer_outlined, color: cs.onPrimaryContainer),
+            Icon(Icons.timer_outlined, color: cs.onPrimary),
             const SizedBox(width: 10),
             Expanded(
               child: Text(t?.title ?? 'Tâche',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      color: cs.onPrimaryContainer,
+                      color: cs.onPrimary,
                       fontWeight: FontWeight.w600)),
             ),
             Ticker(
               builder: (c) => Text(clock(DateTime.now().difference(start)),
                   style: TextStyle(
-                      color: cs.onPrimaryContainer,
+                      color: cs.onPrimary,
                       fontFeatures: const [FontFeature.tabularFigures()],
                       fontWeight: FontWeight.w600)),
             ),
@@ -305,7 +306,7 @@ class TimerBanner extends StatelessWidget {
               IconButton(
                 tooltip: 'Arrêter le chronomètre',
                 icon: Icon(Icons.stop_circle_outlined,
-                    color: cs.onPrimaryContainer),
+                    color: cs.onPrimary),
                 onPressed: () => toggleTimer(context, t),
               ),
           ]),
@@ -326,12 +327,12 @@ class Avatar extends StatelessWidget {
       message: user.name,
       child: CircleAvatar(
         radius: size / 2,
-        backgroundColor: cs.primaryContainer,
+        backgroundColor: user.id == 0 ? cs.surfaceContainerHighest : Flat.person(user.id),
         child: Text(user.initials,
             style: TextStyle(
                 fontSize: size * .4,
-                fontWeight: FontWeight.w600,
-                color: cs.onPrimaryContainer)),
+                fontWeight: FontWeight.w700,
+                color: user.id == 0 ? cs.onSurfaceVariant : Colors.white)),
       ),
     );
   }
@@ -383,7 +384,7 @@ class Progress extends StatelessWidget {
         borderRadius: BorderRadius.circular(4),
         child: LinearProgressIndicator(
           value: (value / 100).clamp(0, 1).toDouble(),
-          minHeight: 6,
+          minHeight: 8,
           backgroundColor: cs.surfaceContainerHighest,
           color: over ? cs.hot : (value >= 100 ? cs.ok : cs.primary),
         ),
@@ -663,8 +664,8 @@ class EmptyBox extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        border: Border.all(color: cs.outlineVariant),
-        borderRadius: BorderRadius.circular(10),
+        color: cs.surfaceContainerHighest.withValues(alpha: .55),
+        borderRadius: Flat.r,
       ),
       child: Column(children: [
         Text(text,

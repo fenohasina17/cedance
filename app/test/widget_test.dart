@@ -1,10 +1,12 @@
 import 'dart:convert';
 
 import 'package:cadence/api.dart';
+import 'package:cadence/format.dart';
 import 'package:cadence/main.dart';
 import 'package:cadence/labels.dart';
 import 'package:cadence/mentions.dart';
 import 'package:cadence/models.dart';
+import 'package:cadence/screens/dashboard.dart';
 import 'package:cadence/screens/forms.dart';
 import 'package:cadence/screens/point.dart';
 import 'package:cadence/screens/report.dart';
@@ -115,6 +117,8 @@ void main() {
         task(2, 'Inventaire', status: 'doing')
       ],
     });
+    addTearDown(() => Shell.tab.value = Shell.home);
+    Shell.tab.value = Shell.day;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.textContaining(RegExp(r'^(Bonjour|Bonsoir) Hery$')),
@@ -133,9 +137,9 @@ void main() {
     tester.view.physicalSize = const Size(1200, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
-    Shell.tab.value = 2;
+    Shell.tab.value = Shell.guichet;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.text('À trier · 1'), findsOneWidget);
@@ -173,9 +177,9 @@ void main() {
     tester.view.physicalSize = const Size(1200, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
-    Shell.tab.value = 2;
+    Shell.tab.value = Shell.guichet;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.text('Délai dépassé'), findsOneWidget,
@@ -185,7 +189,7 @@ void main() {
         reason: 'l’heure prévue dépasse le délai de résolution');
     expect(find.text('Délais de traitement'), findsOneWidget);
     expect(find.text('prise en charge en 1 h · réglée en 4 h'), findsOneWidget);
-    Shell.tab.value = 0;
+    Shell.tab.value = Shell.day;
     await tester.pump();
     expect(find.textContaining(RegExp(r'^À régler avant \d+ h')), findsOneWidget,
         reason: 'badge sur la tâche quand le délai presse');
@@ -197,9 +201,9 @@ void main() {
     tester.view.physicalSize = const Size(1200, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
-    Shell.tab.value = 3;
+    Shell.tab.value = Shell.projects;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.text('Modèles de procédures'), findsOneWidget);
@@ -212,7 +216,7 @@ void main() {
     tester.view.physicalSize = const Size(1200, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState(templates: [
       {
         'id': 7,
@@ -224,7 +228,7 @@ void main() {
         'steps': ['Créer le compte', 'Préparer le poste', 'Créer l’accès Odoo'],
       }
     ]);
-    Shell.tab.value = 3;
+    Shell.tab.value = Shell.projects;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.text('Arrivée d’un employé'), findsOneWidget);
@@ -260,9 +264,9 @@ void main() {
     tester.view.devicePixelRatio = 3;
     tester.view.padding = const FakeViewPadding(top: 177, bottom: 102);
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
-    Shell.tab.value = 2;
+    Shell.tab.value = Shell.guichet;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.byType(NavigationDestination), findsNWidgets(5));
@@ -280,7 +284,7 @@ void main() {
     tester.view.physicalSize = const Size(1200, 2000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
     s.api = _fakeApi((r) => switch (r.url.path) {
           '/api/assets' => {'assets': _assets()},
@@ -293,7 +297,7 @@ void main() {
             },
           _ => null,
         });
-    Shell.tab.value = 5;
+    Shell.tab.value = Shell.parc;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pumpAndSettle();
     expect(find.text('Parc informatique'), findsOneWidget);
@@ -370,7 +374,7 @@ void main() {
     tester.view.physicalSize = const Size(1179, 2556);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
     final asked = <String>[];
     final all = _solutions();
@@ -387,7 +391,7 @@ void main() {
       }
       return {'ok': true};
     });
-    Shell.tab.value = 4;
+    Shell.tab.value = Shell.team;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Base de connaissances'));
@@ -574,6 +578,8 @@ void main() {
       if (r.method != 'GET') sent.add('${r.method} ${r.url.path} ${r.body}');
       return r.url.path == '/api/boot' ? null : {'ok': true};
     });
+    addTearDown(() => Shell.tab.value = Shell.home);
+    Shell.tab.value = Shell.day;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(Checkbox).first);
@@ -598,7 +604,7 @@ void main() {
     tester.view.physicalSize = const Size(900, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
     final sent = <String>[];
     final key = 'a1' * 20;
@@ -616,7 +622,7 @@ void main() {
         _ => {'ok': true},
       };
     });
-    Shell.tab.value = 4;
+    Shell.tab.value = Shell.team;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Supervision'));
@@ -670,7 +676,7 @@ void main() {
     tester.view.physicalSize = const Size(900, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final now = DateTime.now();
     String utc(DateTime d) => d.toUtc().toIso8601String();
     String day(DateTime d) => d.toIso8601String().substring(0, 10);
@@ -698,12 +704,13 @@ void main() {
         _ => {'ok': true},
       };
     });
+    Shell.tab.value = Shell.day;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pumpAndSettle();
     // Ma journée : la personne de garde le voit d'abord.
     expect(find.textContaining(RegExp(r'^Vous êtes d’astreinte jusqu’(à|au) ')), findsOneWidget);
     expect(find.text('En ce moment, les alertes et les demandes urgentes vous sont envoyées.'), findsOneWidget);
-    Shell.tab.value = 4;
+    Shell.tab.value = Shell.team;
     await tester.pumpAndSettle();
     expect(find.textContaining(RegExp(r'^De garde : vous, jusqu’')), findsOneWidget);
     await tester.tap(find.text('Astreinte'));
@@ -767,6 +774,8 @@ void main() {
           '/api/boot' => null,
           _ => {'ok': true},
         });
+    addTearDown(() => Shell.tab.value = Shell.home);
+    Shell.tab.value = Shell.day;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pumpAndSettle();
     expect(find.text('Rétabli'), findsOneWidget);
@@ -785,9 +794,9 @@ void main() {
     tester.view.devicePixelRatio = 3;
     tester.view.padding = const FakeViewPadding(top: 177, bottom: 102);
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState(tasks: _boardTasks());
-    Shell.tab.value = 1;
+    Shell.tab.value = Shell.board;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     // Une seule ligne : la recherche et le bouton « Filtres », pas de listes déroulantes.
@@ -831,7 +840,7 @@ void main() {
     tester.view.physicalSize = const Size(768, 1024);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final rado = [for (var i = 1; i <= 4; i++) {...task(10 + i, 'Câblage salle $i', status: 'doing'), 'assignee_id': 2}];
     final mine = [task(21, 'Serveur ERP', status: 'doing'), task(22, 'Sauvegarde NAS', status: 'doing'), task(23, 'Licence antivirus')];
     final s = await _guichetState(tasks: [...rado, ...mine], wip: 3);
@@ -845,7 +854,7 @@ void main() {
         _ => {'ok': true},
       };
     });
-    Shell.tab.value = 1;
+    Shell.tab.value = Shell.board;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
 
@@ -874,9 +883,9 @@ void main() {
   });
 
   testWidgets('Tableau : pas de limite, pas d’alerte', (tester) async {
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState(tasks: [for (var i = 1; i <= 5; i++) task(i, 'Tâche $i', status: 'doing')]);
-    Shell.tab.value = 1;
+    Shell.tab.value = Shell.board;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.text('Tâche 1'), findsOneWidget);
@@ -940,7 +949,7 @@ void main() {
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState();
     Map<String, dynamic> pt(int id, String title, {String status = 'todo', int prio = 2, String? due, int progress = 0, String? project}) =>
         {'id': id, 'title': title, 'status': status, 'priority': prio, 'due': due, 'progress': progress, 'project': project};
@@ -999,7 +1008,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ouvrir le guichet'));
     await tester.pumpAndSettle();
-    expect(Shell.tab.value, 2);
+    expect(Shell.tab.value, Shell.guichet);
     expect(find.byType(PointScreen), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -1091,7 +1100,7 @@ void main() {
     tester.view.physicalSize = const Size(900, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     Map<String, dynamic> routine(int id, String title, {String days = '', int? monthday}) =>
         {'id': id, 'title': title, 'description': '', 'days': days, 'monthday': monthday, 'assignee_id': 2, 'creator_id': 1, 'priority': 2, 'minutes': 60};
     final s = await _guichetState(
@@ -1113,7 +1122,7 @@ void main() {
     expect(s.kind(s.boot!.tasks.firstWhere((t) => t.id == 6)), 'Quotidienne');
 
     // Projets : la liste dit quand chacune revient.
-    Shell.tab.value = 3;
+    Shell.tab.value = Shell.projects;
     await tester.pumpAndSettle();
     expect(find.text('Tâches répétées'), findsOneWidget);
     expect(find.text('Rado Be, le 5 de chaque mois, 1 h'), findsOneWidget);
@@ -1150,7 +1159,7 @@ void main() {
     tester.view.physicalSize = const Size(1300, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState(labels: ['Réseau', 'ERP'], tasks: [
       task(5, 'Switch du 2e étage')..['labels'] = '["Réseau"]',
       task(6, 'Licence Odoo')..['labels'] = '["ERP"]'..['waiting'] = 2,
@@ -1160,7 +1169,7 @@ void main() {
     s.api = _fakeApi((r) => null);
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
-    Shell.tab.value = 1;
+    Shell.tab.value = Shell.board;
     await tester.pumpAndSettle();
     expect(find.text('#Réseau'), findsOneWidget);
     expect(find.text('#ERP'), findsOneWidget);
@@ -1255,13 +1264,134 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  /// L'équipe du tableau de bord : des tâches en retard, en cours, bloquées, et terminées ces deux dernières semaines.
+  Future<AppState> dashState() {
+    final now = DateTime.now();
+    String day(int d) => ymd(now.add(Duration(days: d)));
+    String doneAt(int daysAgo) => DateTime(now.year, now.month, now.day - daysAgo, 10).toUtc().toIso8601String();
+    Map<String, dynamic> done(int id, String title, int daysAgo, {int? project}) =>
+        {...task(id, title, status: 'done'), 'done_at': doneAt(daysAgo), 'project_id': project};
+    return _guichetState(
+      wip: 1,
+      tasks: [
+        task(1, 'Sauvegarde ERP', prio: 4, due: day(-1)),
+        task(2, 'Inventaire', status: 'doing'),
+        {...task(3, 'Câblage bureau', prio: 3, status: 'doing'), 'assignee_id': 2, 'project_id': 7},
+        {...task(4, 'Onduleur', prio: 3, status: 'blocked'), 'assignee_id': 2},
+        {...task(6, 'Caisse 2', status: 'doing'), 'assignee_id': 2},
+        done(10, 'Licences antivirus', 0),
+        done(11, 'Prises du 2e étage', 0, project: 7),
+        done(12, 'Imprimante compta', 3),
+        done(13, 'VPN du siège', 10),
+      ],
+      projects: [
+        {'id': 7, 'name': 'Câblage Alasora', 'description': '', 'due': day(12), 'creator_id': 1, 'total': 4, 'done': 1, 'progress': 40, 'archived': 0},
+      ],
+      help: [
+        {'id': 1, 'task_id': 3, 'from_id': 2, 'to_id': 1, 'message': 'Tu peux regarder ?', 'status': 'open', 'created_at': doneAt(0)},
+      ],
+    );
+  }
+
+  testWidgets('Accueil : grandes tuiles, tendance, Run / Build, priorités et charge de l’équipe', (tester) async {
+    tester.view.physicalSize = const Size(1300, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = Shell.home);
+    final s = await dashState();
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    expect(find.byType(DashboardView), findsOneWidget, reason: 'l’accueil est le premier écran');
+    expect(find.textContaining(RegExp(r'^(Bonjour|Bonsoir) Hery$')), findsOneWidget);
+    expect(find.text('2 tâches pour vous aujourd’hui, 2 h de travail estimé.'), findsOneWidget);
+    expect(find.text('Rado a besoin de vous'), findsOneWidget);
+    expect(find.bySemanticsLabel('À faire aujourd’hui : 2. 2 h estimées'), findsOneWidget);
+    expect(find.bySemanticsLabel('En retard : 1. dont 1 pour vous'), findsOneWidget);
+    expect(find.bySemanticsLabel('En cours : 3. 1 bloquée'), findsOneWidget);
+    expect(find.bySemanticsLabel('Terminées · 7 jours : 3. +2 par rapport à la semaine d’avant'), findsOneWidget);
+    // Run / Build : 2 tâches hors projet et 1 de projet terminées sur 7 jours.
+    expect(find.text('33 %'), findsOneWidget);
+    expect(find.text('Run · 2'), findsOneWidget);
+    expect(find.text('Build · 1'), findsOneWidget);
+    expect(find.text('5 tâches ouvertes dans l’équipe'), findsOneWidget);
+    expect(find.text('Urgente'), findsOneWidget);
+    // Rado a 2 tâches en cours pour une limite de 1.
+    expect(find.text('2 en cours'), findsOneWidget);
+    expect(find.text('Travail restant estimé : 5 h'), findsOneWidget);
+    expect(find.text('Câblage Alasora'), findsOneWidget);
+    expect(find.text('1/4 tâches · échéance le ${shortDate(ymd(DateTime.now().add(const Duration(days: 12))))}'), findsOneWidget);
+    expect(find.text('délai dépassé'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Une tuile mène à l'écran qui détaille son chiffre.
+    await tester.tap(find.bySemanticsLabel('En retard : 1. dont 1 pour vous'));
+    await tester.pumpAndSettle();
+    expect(Shell.tab.value, Shell.board);
+    Shell.tab.value = Shell.home;
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Charge de l’équipe'));
+    await tester.pumpAndSettle();
+    expect(Shell.tab.value, Shell.team);
+  });
+
+  testWidgets('Accueil sur téléphone : tuiles deux par deux, cinq onglets, projets en page entière', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    tester.view.padding = const FakeViewPadding(top: 177, bottom: 102);
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = Shell.home);
+    final s = await dashState();
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDestination), findsNWidgets(5));
+    expect(find.text('Accueil'), findsWidgets);
+    expect(find.bySemanticsLabel('Terminées · 7 jours : 3. +2 par rapport à la semaine d’avant'), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: 'aucun débordement sur un écran de 393 points');
+    await tester.ensureVisible(find.text('Projets'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Projets'));
+    await tester.pumpAndSettle();
+    expect(find.text('Projets et routines'), findsOneWidget, reason: 'pas d’onglet Projets sur téléphone : la page s’ouvre par-dessus');
+    expect(find.text('Nouveau projet'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Accueil en mode sombre, et sans aucune donnée', (tester) async {
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    final s = await _guichetState(tasks: []);
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(find.byType(DashboardView))).brightness, Brightness.dark);
+    expect(find.text('Rien de prévu pour vous aujourd’hui.'), findsOneWidget);
+    expect(find.bySemanticsLabel('En retard : 0. Tout est à l’heure'), findsOneWidget);
+    expect(find.text('Autant que la semaine d’avant'), findsOneWidget);
+    expect(find.text('—'), findsOneWidget, reason: 'Run / Build sans tâche terminée');
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Accueil : les chiffres viennent des données déjà chargées', () async {
+    final st = DashStats(await dashState(), DateTime.now());
+    expect(st.perDay.last, 2, reason: 'deux tâches terminées aujourd’hui');
+    expect(st.perDay.length, 14);
+    expect((st.done7, st.donePrev7), (3, 1));
+    expect((st.run, st.build), (2, 1));
+    expect(st.byPrio, {4: 1, 2: 2, 3: 2});
+    expect(st.team.first.user.name, 'Rado Be', reason: 'le plus chargé d’abord');
+    expect(st.team.first.over, isTrue);
+    expect((st.triage, st.queue, st.slaLate), (1, 1, 1));
+  });
+
   testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {
     tester.view.physicalSize = const Size(768, 1024);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    addTearDown(() => Shell.tab.value = 0);
+    addTearDown(() => Shell.tab.value = Shell.home);
     final s = await _guichetState(tasks: _boardTasks());
-    Shell.tab.value = 1;
+    Shell.tab.value = Shell.board;
     await tester.pumpWidget(CadenceApp(state: s));
     await tester.pump();
     expect(find.text('Filtres'), findsNothing);
@@ -1315,7 +1445,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0, List<Map<String, dynamic>> routines = const [], List<String> labels = const []}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0, List<Map<String, dynamic>> routines = const [], List<String> labels = const [], List<Map<String, dynamic>> projects = const [], List<Map<String, dynamic>> help = const []}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -1386,10 +1516,10 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [],
         'active': 1
       },
     ],
-    'projects': [],
+    'projects': projects,
     'routines': routines,
     'labels': labels,
-    'help': [],
+    'help': help,
     'notifs': [],
     'unread': 0,
     'tasks': tasks ?? [task(5, 'Écran qui clignote', due: today)],

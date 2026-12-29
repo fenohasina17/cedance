@@ -11,6 +11,14 @@ L'application Flutter reprend tout ce que fait la version web : Ma journée, le 
 
 Elle ajoute :
 
+- **Accueil (tableau de bord)** : le premier écran montre l'essentiel d'un coup d'œil, en grandes tuiles. Les chiffres viennent des données déjà chargées et se mettent à jour en même temps que le reste.
+  - En haut, sur un bandeau prune qui prolonge la barre : bonjour, la charge du jour, une demande d'aide qui vous attend et la personne de garde.
+  - Quatre chiffres clés : à faire aujourd'hui, en retard (la tuile passe en corail s'il y en a), en cours (et bloquées), terminées sur 7 jours avec la tendance par rapport à la semaine d'avant.
+  - En dessous : l'activité des 14 derniers jours, la charge restante de chaque membre (en corail au-delà de 8 h, avec l'alerte « trop de tâches en cours »), la part Run / Build des tâches terminées sur 7 jours, les tâches ouvertes par priorité, l'avancement des projets et le guichet.
+  - Chaque tuile ouvre l'écran qui la détaille : Ma journée, le tableau (filtré sur un membre ou un projet), Équipe, le rapport ou le guichet.
+  - Une colonne sur téléphone, deux sur tablette, trois sur grand écran. Sur téléphone, la barre du bas garde cinq onglets (Accueil, Journée, Tableau, Guichet, Équipe) ; les projets s'ouvrent depuis l'accueil ou Équipe › Projets et routines.
+- **Design plat** : aplats de couleur, aucune ombre ni dégradé, mêmes coins (14 px pour les tuiles, 10 px pour les boutons et les champs) et mêmes espacements partout. Chaque membre a sa couleur de pastille. Le contraste du texte est d'au moins 4,5:1 en mode clair comme en mode sombre, vérifié par `app/test/theme_test.dart`.
+
 - **Ajout rapide** en haut de « Ma journée » : `Vérifier le switch demain 2h !haute #alasora @rado`. Dates (`demain`, `vendredi`, `15/01`), durées (`2h`, `2h30`, `45min`, `1j`), priorité (`!urgente`, `!haute`, `!normale`, `!basse`), projet (`#` suivi du début du nom ou de l'un de ses mots) et, pour le responsable, membre (`@prénom`).
 - **Gestes** sur « Ma journée » : glisser vers la droite pour terminer, vers la gauche pour reporter à demain.
 - **Bande de couleur par priorité** : corail pour urgente, ambre pour haute, violet pour normale, gris pour basse.
@@ -28,6 +36,12 @@ Elle ajoute :
 - **Guichet des demandes** : une page publique où les collègues signalent un problème sans compte, et suivent qui s'en occupe et quand (voir plus bas).
 - **Modèles de procédures** : une tâche type avec ses étapes déjà prêtes, créée en un clic (voir plus bas).
 - **Parc informatique** : postes, imprimantes, caisses, switchs et onduleurs, avec l'historique des pannes de chaque matériel et une alerte avant la fin des garanties (voir plus bas).
+
+Aperçu de l'accueil, sur grand écran et sur téléphone :
+
+| Grand écran | Téléphone | Mode sombre |
+|---|---|---|
+| ![Accueil sur grand écran](docs/captures/accueil-ordinateur.jpg) | ![Accueil sur téléphone](docs/captures/accueil-telephone.jpg) | ![Accueil en mode sombre](docs/captures/accueil-telephone-sombre.jpg) |
 
 La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet, ni les modèles, ni le parc. La page `/guichet` des demandeurs, elle, est servie par le serveur.
 
