@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:cadence/api.dart';
 import 'package:cadence/main.dart';
+import 'package:cadence/labels.dart';
 import 'package:cadence/mentions.dart';
 import 'package:cadence/models.dart';
 import 'package:cadence/screens/forms.dart';
@@ -1139,6 +1140,121 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('Étiquettes : les choix sans doublon, et le message « attend encore »', () {
+    expect(labelChoices(['réseau', 'Wifi'], ['ERP']), ['ERP', 'réseau', 'Wifi', 'Support', 'Matériel', 'Sécurité']);
+    expect(waitingText([{'title': 'Commander le switch'}]), 'Cette tâche attend encore « Commander le switch ».');
+    expect(waitingText([{'title': 'A'}, {'title': 'B'}, {'title': 'C'}]), 'Cette tâche attend encore « A », « B » et « C ».');
+  });
+
+  testWidgets('Étiquettes et « attend » sur le tableau : la puce, le filtre et la recherche', (tester) async {
+    tester.view.physicalSize = const Size(1300, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => Shell.tab.value = 0);
+    final s = await _guichetState(labels: ['Réseau', 'ERP'], tasks: [
+      task(5, 'Switch du 2e étage')..['labels'] = '["Réseau"]',
+      task(6, 'Licence Odoo')..['labels'] = '["ERP"]'..['waiting'] = 2,
+      task(7, 'Écran qui clignote'),
+    ]);
+    addTearDown(() => s.setFilter('label', ''));
+    s.api = _fakeApi((r) => null);
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    Shell.tab.value = 1;
+    await tester.pumpAndSettle();
+    expect(find.text('#Réseau'), findsOneWidget);
+    expect(find.text('#ERP'), findsOneWidget);
+    expect(find.text('Attend 2 tâches'), findsOneWidget);
+
+    // Le filtre « Étiquette » n'apparaît que lorsque l'équipe en utilise.
+    await tester.tap(find.widgetWithText(DropdownButtonFormField<String>, 'Étiquette'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('#ERP').last);
+    await tester.pumpAndSettle();
+    expect(find.text('1 tâche sur 3'), findsOneWidget);
+    expect(find.text('Licence Odoo'), findsOneWidget);
+    expect(find.text('Switch du 2e étage'), findsNothing);
+    s.setFilter('label', '');
+    await tester.pumpAndSettle();
+    // La recherche trouve aussi les étiquettes.
+    await tester.enterText(find.widgetWithText(TextField, 'Rechercher une tâche'), 'réseau');
+    await tester.pumpAndSettle();
+    expect(find.text('1 tâche sur 3'), findsOneWidget);
+    expect(find.text('Switch du 2e étage'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Fiche : étiquettes, « attend » et « bloque », et commencer une tâche qui attend', (tester) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final s = await _guichetState(labels: ['Réseau', 'ERP'], tasks: [
+      task(5, 'Tirer le câble'),
+      task(7, 'Installer le switch')..['labels'] = '["Réseau"]',
+      task(8, 'Commander le switch'),
+    ]);
+    final sent = <String>[];
+    s.api = _fakeApi((r) {
+      if (r.method != 'GET') {
+        sent.add('${r.method} ${r.url.path} ${r.body}');
+        return r.method == 'PATCH' && r.body.contains('doing')
+            ? {'ok': true, 'waiting': [{'id': 8, 'title': 'Commander le switch'}]}
+            : {'ok': true};
+      }
+      return switch (r.url.path) {
+        '/api/tasks/7' => {
+            'task': task(7, 'Installer le switch')..['labels'] = '["Réseau"]',
+            'can': {'own': true, 'work': true, 'help': true},
+            'spent': 0,
+            'waits_for': [{'id': 8, 'title': 'Commander le switch', 'status': 'todo', 'assignee_id': 2}],
+            'blocks': [{'id': 9, 'title': 'Mettre en service', 'status': 'todo', 'assignee_id': 1}],
+          },
+        _ => null,
+      };
+    });
+    await tester.pumpWidget(CadenceApp(state: s));
+    await tester.pump();
+    openTask(tester.element(find.byType(Shell)), 7);
+    await tester.pumpAndSettle();
+    expect(find.text('#Réseau'), findsOneWidget);
+    expect(find.text('Attend :'), findsOneWidget);
+    expect(find.text('Commander le switch · Rado'), findsOneWidget);
+    expect(find.text('Bloque :'), findsOneWidget);
+    expect(find.text('Mettre en service · Hery'), findsOneWidget);
+
+    // Étiquettes : cocher une étiquette connue, en créer une ; « wifi » garde son orthographe.
+    await tester.tap(find.text('Étiquettes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'ERP'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Nouvelle étiquette'), '#Wifi');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enregistrer'));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'PATCH /api/tasks/7 {"labels":["Réseau","ERP","Wifi"]}');
+
+    // Attendre une tâche : la liste propose les tâches pas finies, sauf elle-même et celle déjà attendue.
+    await tester.tap(find.text('Attendre une tâche'));
+    await tester.pumpAndSettle();
+    final list = find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListTile));
+    expect(list, findsNWidgets(1));
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Tirer le câble')));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'POST /api/tasks/7/deps {"blocker_id":5}');
+    expect(find.text('Elle attend maintenant « Tirer le câble ».'), findsOneWidget);
+
+    // Ne plus attendre ; commencer quand même prévient de ce qu'elle attend encore.
+    await tester.tap(find.byTooltip('Ne plus attendre cette tâche'));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'DELETE /api/tasks/7/deps/8 ');
+    await tester.tap(find.text('En cours'));
+    await tester.pumpAndSettle();
+    expect(sent.last, 'PATCH /api/tasks/7 {"status":"doing"}');
+    expect(find.text('Statut : en cours. Cette tâche attend encore « Commander le switch ».'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Tableau sur tablette : la recherche et les trois filtres sur une seule ligne', (tester) async {
     tester.view.physicalSize = const Size(768, 1024);
     tester.view.devicePixelRatio = 1;
@@ -1199,7 +1315,7 @@ List<Map<String, dynamic>> _assets() {
   ];
 }
 
-Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0, List<Map<String, dynamic>> routines = const []}) async {
+Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [], List<Map<String, dynamic>>? tasks, List<Map<String, dynamic>> alerts = const [], Map<String, dynamic>? oncall, int wip = 0, List<Map<String, dynamic>> routines = const [], List<String> labels = const []}) async {
   SharedPreferences.setMockInitialValues({});
   final s = AppState(await SharedPreferences.getInstance());
   final now = DateTime.now();
@@ -1272,6 +1388,7 @@ Future<AppState> _guichetState({List<Map<String, dynamic>> templates = const [],
     ],
     'projects': [],
     'routines': routines,
+    'labels': labels,
     'help': [],
     'notifs': [],
     'unread': 0,

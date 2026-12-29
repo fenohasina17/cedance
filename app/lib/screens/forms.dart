@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../format.dart';
+import '../labels.dart';
 import '../models.dart';
 import '../widgets.dart';
 import 'parc.dart';
@@ -171,6 +172,7 @@ class _TaskFormState extends State<_TaskForm> {
   bool _busy = false;
   Template? _tpl;
   List<String> _steps = [];
+  List<String> _labels = [];
   late Asset? _asset = widget.asset;
 
   @override
@@ -217,6 +219,7 @@ class _TaskFormState extends State<_TaskForm> {
       if (_kind != 'q' && _steps.isNotEmpty) 'steps': _steps,
       if (_tpl != null) 'template_id': _tpl!.id,
       if (_kind != 'q' && _asset != null) 'asset_id': _asset!.id,
+      if (_kind != 'q' && _labels.isNotEmpty) 'labels': _labels,
     };
     final n = _kind == 'q' ? 0 : _steps.length;
     final ok = await run(context, (a) => a.post('/api/tasks', body),
@@ -321,6 +324,10 @@ class _TaskFormState extends State<_TaskForm> {
       _gap,
       if (_kind != 'q') ...[
         AssetField(value: _asset, onChanged: (v) => setState(() => _asset = v)),
+        _gap,
+        const Text('Étiquettes (facultatif)', style: TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        LabelPicker(value: _labels, onChanged: (v) => setState(() => _labels = v)),
         _gap,
       ],
       if (s.isAdmin)

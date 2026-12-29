@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../format.dart';
 import '../models.dart';
+import '../quick_add.dart' show fold;
 import '../store.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -10,14 +11,15 @@ import 'shell.dart';
 /// Tâches du tableau après la recherche et les filtres (membre, priorité, type).
 List<Task> boardTasks(AppState s, String query) {
   final q = query.trim().toLowerCase();
-  final who = s.filterWho, prio = s.filterPrio, type = s.filterType;
+  final who = s.filterWho, prio = s.filterPrio, type = s.filterType, label = fold(s.filterLabel);
   return s.boot!.tasks.where((t) {
     if (who.isNotEmpty && t.assigneeId != int.tryParse(who)) return false;
     if (prio.isNotEmpty && t.priority != int.tryParse(prio)) return false;
     if (type == 'q' && t.routineId == null) return false;
     if (type == 's' && (t.routineId != null || t.projectId != null)) return false;
     if (type.isNotEmpty && type != 'q' && type != 's' && t.projectId != int.tryParse(type)) return false;
-    return q.isEmpty || '${t.title} ${t.description}'.toLowerCase().contains(q);
+    if (label.isNotEmpty && !t.labels.any((l) => fold(l) == label)) return false;
+    return q.isEmpty || '${t.title} ${t.description} ${t.labels.join(' ')}'.toLowerCase().contains(q);
   }).toList();
 }
 
@@ -35,6 +37,9 @@ List<_Filter> _filters(AppState s) {
       ('s', 'Ponctuelles'),
       for (final p in s.boot!.projects.where((p) => !p.archived)) ('${p.id}', 'Projet : ${p.name}'),
     ]),
+    // Étiquette : seulement quand l'équipe en utilise.
+    if (s.boot!.labels.isNotEmpty)
+      (key: 'label', label: 'Étiquette', value: s.filterLabel, items: [('', 'Toutes'), for (final l in s.boot!.labels) (l, '#$l')]),
   ];
 }
 
@@ -48,7 +53,7 @@ String? _active(_Filter f) {
 }
 
 void _resetFilters(AppState s) {
-  for (final k in ['who', 'prio', 'type']) {
+  for (final k in ['who', 'prio', 'type', 'label']) {
     s.setFilter(k, '');
   }
 }
@@ -71,6 +76,7 @@ class _BoardViewState extends State<BoardView> {
       s.setFilter('who', p.$1 ?? '');
       s.setFilter('type', p.$2 ?? '');
       s.setFilter('prio', '');
+      s.setFilter('label', '');
     }
   }
 

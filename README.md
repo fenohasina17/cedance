@@ -111,6 +111,19 @@ Finir avant de commencer : une personne qui mène trois tâches à la fois les t
 - **En commençant une tâche de trop**, un message le dit tout de suite. Une tâche commence quand on la déplace sur « En cours », qu'on lance son chronomètre, qu'on coche une de ses étapes ou qu'on règle son avancement. Si le responsable confie une tâche en cours à quelqu'un, c'est la charge de la personne qui la reçoit qui compte.
 - **Réglage** : `LIMITE_EN_COURS` dans `server/.env` (3 par défaut, `0` pour ne pas avoir de limite).
 
+## Étiquettes et « bloquée par… »
+
+- **Étiquettes** : Réseau, ERP, Support, Matériel, Sécurité… On les choisit en créant une tâche, ou plus tard sur sa fiche (« Ajouter une étiquette »).
+  - On peut aussi en créer de nouvelles, jusqu'à 6 par tâche.
+  - L'orthographe déjà utilisée est reprise : `réseau` devient « Réseau ». On a donc une seule étiquette par sujet.
+  - Sur le tableau, chaque étiquette se voit sur la carte (`#Réseau`). Le filtre « Étiquette » n'affiche que ces tâches, et la recherche trouve aussi les étiquettes.
+- **Une tâche qui en attend une autre** : sur la fiche, « Attendre une tâche » relie par exemple « Installer le switch » à « Commander le switch ».
+  - **Sur les fiches** : la première montre « Attend : … », avec qui s'en occupe. La seconde montre « Bloque : … ». Toucher une tâche l'ouvre.
+  - **Sur le tableau**, la carte indique « Attend une tâche » tant que l'autre n'est pas terminée.
+  - **Alertes** : la personne qui s'occupe de la tâche attendue est prévenue. Quand toutes les tâches attendues sont terminées, la personne assignée reçoit « … est terminée : … peut commencer ».
+  - **Rien n'est bloqué** : on peut commencer quand même, et l'application rappelle ce que la tâche attend encore.
+  - Une boucle est refusée : si A attend B, B ne peut pas attendre A. Supprimer une tâche retire aussi ses liens.
+
 ## Tâches répétées et rappel la veille
 
 - **Répéter une tâche** : dans « Nouvelle tâche », choisissez « Répétée », puis :

@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 
 import '../api.dart';
 import '../format.dart';
+import '../labels.dart';
 import '../mentions.dart';
 import '../models.dart';
 import '../theme.dart';
@@ -311,6 +312,55 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                   ),
           ),
         ),
+      // Étiquettes : pour regrouper et filtrer le tableau.
+      if (t.labels.isNotEmpty || d.canWork)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            for (final l in t.labels) LabelTag(l),
+            if (d.canWork)
+              ActionChip(
+                avatar: const Icon(Icons.sell_outlined, size: 18),
+                label: Text(t.labels.isEmpty ? 'Ajouter une étiquette' : 'Étiquettes'),
+                onPressed: () async {
+                  final v = await editLabels(context, t.labels);
+                  if (v != null) _patch({'labels': v}, 'Étiquettes enregistrées.');
+                },
+              ),
+          ]),
+        ),
+      // « Bloquée par… » : ce que la tâche attend, et ce qui l'attend.
+      if (d.waitsFor.isNotEmpty || (d.canWork && !t.isDone))
+        _depRow(d.waitsFor.isEmpty ? null : 'Attend', [
+          for (final b in d.waitsFor)
+            InputChip(
+              avatar: Icon(b.isDone ? Icons.check_circle : Icons.hourglass_empty, size: 18, color: b.isDone ? cs.ok : cs.warn),
+              label: Text('${b.title} · ${b.isDone ? 'terminée' : s.user(b.assigneeId).first}'),
+              tooltip: 'Ouvrir la tâche',
+              onPressed: () => openTask(context, b.id),
+              onDeleted: d.canWork ? () => _do((a) => a.delete('/api/tasks/${t.id}/deps/${b.id}'), 'Elle n’attend plus cette tâche.') : null,
+              deleteButtonTooltipMessage: 'Ne plus attendre cette tâche',
+            ),
+          if (d.canWork && !t.isDone)
+            ActionChip(
+              avatar: const Icon(Icons.link, size: 18),
+              label: const Text('Attendre une tâche'),
+              onPressed: () async {
+                final b = await pickBlocker(context, t, {for (final x in d.waitsFor) x.id});
+                if (b != null) _do((a) => a.post('/api/tasks/${t.id}/deps', {'blocker_id': b.id}), 'Elle attend maintenant « ${b.title} ».');
+              },
+            ),
+        ]),
+      if (d.blocks.isNotEmpty)
+        _depRow('Bloque', [
+          for (final w in d.blocks)
+            ActionChip(
+              avatar: Icon(w.isDone ? Icons.check_circle : Icons.pending_outlined, size: 18),
+              label: Text('${w.title} · ${w.isDone ? 'terminée' : s.user(w.assigneeId).first}'),
+              tooltip: 'Ouvrir la tâche',
+              onPressed: () => openTask(context, w.id),
+            ),
+        ]),
       if (d.request != null) DemandeInfo(d.request!, canWork: d.canWork, onChanged: _load),
       if (d.alert != null) AlertInfo(d.alert!, done: t.isDone),
       if (t.description.isNotEmpty) ...[const SizedBox(height: 12), SelectableText(t.description)],
@@ -501,6 +551,16 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
         ),
     ]);
   }
+
+  /// « Attend : … » ou « Bloque : … », suivi de ses puces ; sans titre, juste le bouton « Attendre une tâche ».
+  Widget _depRow(String? title, List<Widget> chips) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          if (title != null)
+            Text('$title :', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          ...chips,
+        ]),
+      );
 
   Widget _discussion(TaskDetail d, TextStyle small) {
     final s = Store.of(context);
