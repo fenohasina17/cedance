@@ -92,8 +92,8 @@ class _ReportScreenState extends State<ReportScreen> {
           width: 160,
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-              color: cs.surfaceContainerHighest.withValues(alpha: .6),
-              borderRadius: BorderRadius.circular(10)),
+              color: cs.tile,
+              borderRadius: Flat.r),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(label, style: small),

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../format.dart';
 import '../labels.dart';
 import '../models.dart';
+import '../theme.dart';
 import '../widgets.dart';
 import 'parc.dart';
 
@@ -362,7 +363,7 @@ class _StepsPreview extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-      decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .5), borderRadius: BorderRadius.circular(8)),
+      decoration: BoxDecoration(color: cs.soft, borderRadius: Flat.rSmall),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('${steps.length} ${plural(steps.length, 'étape')} à cocher', style: const TextStyle(fontWeight: FontWeight.w600)),
         for (final (i, x) in steps.indexed)

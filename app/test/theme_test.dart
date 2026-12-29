@@ -25,6 +25,12 @@ void main() {
         ('urgent sur son fond', cs.hot, cs.hotBg),
         ('réussi sur une tuile', cs.ok, cs.tile),
         ('texte blanc sur le bandeau', Colors.white, cs.side),
+        ('texte sur un encadré neutre', cs.onSurface, cs.soft),
+        ('texte secondaire sur un encadré neutre', cs.onSurfaceVariant, cs.soft),
+        ('texte sur un encadré prune', cs.onSurface, cs.accentSoft),
+        ('texte secondaire sur un encadré prune', cs.onSurfaceVariant, cs.accentSoft),
+        ('couleur principale sur un encadré prune', cs.primary, cs.accentSoft),
+        ('alerte sur son fond', cs.warn, cs.warnBg),
       ]) {
         expect(contrast(fg, bg), greaterThanOrEqualTo(4.5), reason: name);
       }
@@ -35,6 +41,10 @@ void main() {
       expect(t.dialogTheme.elevation, 0);
       expect(t.bottomSheetTheme.modalElevation, 0);
       expect(t.popupMenuTheme.elevation, 0);
+      expect(t.datePickerTheme.elevation, 0);
+      expect(t.timePickerTheme.elevation, 0);
+      // Titres alignés à gauche partout, y compris sur iPhone et Mac.
+      expect(t.appBarTheme.centerTitle, isFalse);
     });
   }
 

@@ -110,7 +110,7 @@ Future<String?> secretDialog(BuildContext context, Map secret) {
               const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: cs.surfaceContainerHighest.withValues(alpha: .7), borderRadius: BorderRadius.circular(8)),
+                decoration: BoxDecoration(color: cs.soft, borderRadius: Flat.rSmall),
                 child: Text(preview, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
               ),
             ],
@@ -664,7 +664,7 @@ class EmptyBox extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: .55),
+        color: cs.tile,
         borderRadius: Flat.r,
       ),
       child: Column(children: [

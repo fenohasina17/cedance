@@ -36,11 +36,9 @@ class LabelTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-      decoration: BoxDecoration(
-        border: Border.all(color: cs.outlineVariant),
-        borderRadius: BorderRadius.circular(20),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      // À plat : un aplat prune clair plutôt qu'un contour.
+      decoration: BoxDecoration(color: cs.accentSoft, borderRadius: BorderRadius.circular(20)),
       child: Text(
         '#$label',
         style: TextStyle(

@@ -129,7 +129,7 @@ class _Triage extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
       decoration: BoxDecoration(
-          color: cs.warnBg, borderRadius: BorderRadius.circular(12)),
+          color: cs.warnBg, borderRadius: Flat.r),
       child: Row(children: [
         Icon(Icons.support_agent, color: cs.warn),
         const SizedBox(width: 10),
@@ -303,7 +303,7 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return InkWell(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: Flat.rSmall,
       onTap: () => openTask(context, taskId),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),

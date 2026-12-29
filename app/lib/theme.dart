@@ -67,6 +67,12 @@ extension BrandColors on ColorScheme {
 
   /// Fond des tuiles et des cartes, posées à plat sur le fond de l'écran.
   Color get tile => _dark ? const Color(0xFF241C22) : Colors.white;
+
+  /// Aplat neutre pour un encadré posé sur une tuile ou dans une fenêtre (code, aperçu, étapes).
+  Color get soft => _dark ? const Color(0xFF2E252C) : const Color(0xFFF2EEF1);
+
+  /// Aplat prune clair pour un encadré qui attire l'œil sans alarmer (conseil, solution, garde).
+  Color get accentSoft => _dark ? const Color(0xFF3A2034) : const Color(0xFFF6E4F0);
 }
 
 ThemeData buildTheme(Brightness b) {
@@ -113,6 +119,8 @@ ThemeData buildTheme(Brightness b) {
       scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
+      // Titre à gauche sur toutes les pages et tous les systèmes, comme sur les onglets.
+      centerTitle: false,
       // Taille explicite : le style de la barre ne reçoit pas les tailles de la typographie.
       titleTextStyle: TextStyle(fontSize: 22, height: 1.27, fontWeight: FontWeight.w800, color: scheme.onSurface, letterSpacing: -.2),
     ),
@@ -152,8 +160,7 @@ ThemeData buildTheme(Brightness b) {
       selectedColor: scheme.primary,
       // Le texte d'une puce choisie passe en blanc sur l'aplat prune.
       labelStyle: TextStyle(
-          fontWeight: FontWeight.w600,
-          color: WidgetStateColor.resolveWith((s) => s.contains(WidgetState.selected) ? scheme.onPrimary : scheme.onSurface)),
+          fontWeight: FontWeight.w600, color: WidgetStateColor.resolveWith((s) => s.contains(WidgetState.selected) ? scheme.onPrimary : scheme.onSurface)),
       iconTheme: IconThemeData(color: scheme.onSurfaceVariant, size: 18),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -197,6 +204,22 @@ ThemeData buildTheme(Brightness b) {
       ),
     ),
     snackBarTheme: SnackBarThemeData(elevation: 0, shape: small),
+    // Boutons à segments (statut, type de tâche) : le choix est un aplat prune, les autres un simple trait.
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: SegmentedButton.styleFrom(
+        selectedBackgroundColor: scheme.primary,
+        selectedForegroundColor: scheme.onPrimary,
+        side: BorderSide(color: line, width: 1.5),
+        shape: small,
+      ),
+    ),
+    // Listes dépliables : pas de trait qui apparaît en les ouvrant.
+    expansionTileTheme: const ExpansionTileThemeData(shape: Border(), collapsedShape: Border()),
+    tabBarTheme: TabBarThemeData(dividerColor: line, indicatorSize: TabBarIndicatorSize.label),
+    datePickerTheme: DatePickerThemeData(elevation: 0, backgroundColor: tile, surfaceTintColor: Colors.transparent, shape: big),
+    timePickerTheme: TimePickerThemeData(elevation: 0, backgroundColor: tile, shape: big),
+    checkboxTheme: CheckboxThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5))),
+    badgeTheme: BadgeThemeData(backgroundColor: Brand.hot, textColor: Colors.white),
     tooltipTheme: TooltipThemeData(decoration: BoxDecoration(color: dark ? const Color(0xFFE9E2E7) : const Color(0xFF2B2229), borderRadius: Flat.rSmall)),
     progressIndicatorTheme: ProgressIndicatorThemeData(linearTrackColor: scheme.surfaceContainerHighest, linearMinHeight: 6),
     dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),

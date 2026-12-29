@@ -248,7 +248,7 @@ class _WipAlert extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      decoration: BoxDecoration(color: cs.hotBg, border: Border.all(color: cs.hot.withValues(alpha: .35)), borderRadius: BorderRadius.circular(12)),
+      decoration: BoxDecoration(color: cs.hotBg, borderRadius: Flat.r),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.speed, color: cs.hot)),
         const SizedBox(width: 12),
@@ -342,8 +342,8 @@ class _Column extends StatelessWidget {
           ok: '« ${d.data.title} » : ${statusLabels[status]!.toLowerCase()}.'),
       builder: (context, cand, _) => Container(
         decoration: BoxDecoration(
-          color: cand.isNotEmpty ? cs.primaryContainer.withValues(alpha: .5) : cs.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(12),
+          color: cand.isNotEmpty ? cs.accentSoft : cs.surfaceContainerLow,
+          borderRadius: Flat.r,
         ),
         padding: const EdgeInsets.all(10),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [

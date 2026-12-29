@@ -17,7 +17,7 @@ Elle ajoute :
   - En dessous : l'activité des 14 derniers jours, la charge restante de chaque membre (en corail au-delà de 8 h, avec l'alerte « trop de tâches en cours »), la part Run / Build des tâches terminées sur 7 jours, les tâches ouvertes par priorité, l'avancement des projets et le guichet.
   - Chaque tuile ouvre l'écran qui la détaille : Ma journée, le tableau (filtré sur un membre ou un projet), Équipe, le rapport ou le guichet.
   - Une colonne sur téléphone, deux sur tablette, trois sur grand écran. Sur téléphone, la barre du bas garde cinq onglets (Accueil, Journée, Tableau, Guichet, Équipe) ; les projets s'ouvrent depuis l'accueil ou Équipe › Projets et routines.
-- **Design plat** : aplats de couleur, aucune ombre ni dégradé, mêmes coins (14 px pour les tuiles, 10 px pour les boutons et les champs) et mêmes espacements partout. Chaque membre a sa couleur de pastille. Le contraste du texte est d'au moins 4,5:1 en mode clair comme en mode sombre, vérifié par `app/test/theme_test.dart`.
+- **Design plat** : aplats de couleur, aucune ombre ni dégradé, mêmes coins (14 px pour les tuiles, 10 px pour les boutons et les champs) et mêmes espacements partout. Chaque membre a sa couleur de pastille. Le contraste du texte est d'au moins 4,5:1 en mode clair comme en mode sombre, vérifié par `app/test/theme_test.dart`. Toutes les pages suivent ce style : fiche d'une tâche, tableau, guichet, équipe, rapport, astreinte, supervision, parc, formulaires et fenêtres. Les encadrés (conseil, solution, code à copier) sont des aplats sans contour, et les titres sont alignés à gauche partout.
 
 - **Ajout rapide** en haut de « Ma journée » : `Vérifier le switch demain 2h !haute #alasora @rado`. Dates (`demain`, `vendredi`, `15/01`), durées (`2h`, `2h30`, `45min`, `1j`), priorité (`!urgente`, `!haute`, `!normale`, `!basse`), projet (`#` suivi du début du nom ou de l'un de ses mots) et, pour le responsable, membre (`@prénom`).
 - **Gestes** sur « Ma journée » : glisser vers la droite pour terminer, vers la gauche pour reporter à demain.
@@ -42,6 +42,12 @@ Aperçu de l'accueil, sur grand écran et sur téléphone :
 | Grand écran | Téléphone | Mode sombre |
 |---|---|---|
 | ![Accueil sur grand écran](docs/captures/accueil-ordinateur.jpg) | ![Accueil sur téléphone](docs/captures/accueil-telephone.jpg) | ![Accueil en mode sombre](docs/captures/accueil-telephone-sombre.jpg) |
+
+Et les autres pages, dans le même design plat :
+
+| Fiche d'une tâche | Équipe | Rapport (sombre) | Astreinte (sombre) |
+|---|---|---|---|
+| ![Fiche d'une tâche](docs/captures/fiche-tache-ordinateur.jpg) | ![Équipe](docs/captures/equipe-ordinateur.jpg) | ![Rapport de la semaine en mode sombre](docs/captures/rapport-ordinateur-sombre.jpg) | ![Astreinte en mode sombre](docs/captures/astreinte-ordinateur-sombre.jpg) |
 
 La version web d'origine (dans `server/public`) continue de fonctionner, mais elle n'affiche ni les étapes, ni le chronomètre, ni le rapport. Elle n'affiche pas non plus l'onglet Guichet, ni les modèles, ni le parc. La page `/guichet` des demandeurs, elle, est servie par le serveur.
 

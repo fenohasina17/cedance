@@ -176,7 +176,7 @@ class _AskCard extends StatelessWidget {
       child: Card(
         color: cs.hotBg,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: Flat.r,
           onTap: () => openTask(context, h.taskId),
           child: Padding(
             padding: const EdgeInsets.all(14),
